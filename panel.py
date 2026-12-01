@@ -95,8 +95,17 @@ class SplatPipePanel(lf.ui.Panel):
                 p = lf.ui.open_folder_dialog("Folder of camera videos", self.videos)
                 if p:
                     self.videos = p
-            _, self.walk = ui.input_text_with_hint("Walkaround video", "optional: full path to a walk around the still "
-                                                   "scene", self.walk)
+            _, self.walk = ui.input_text_with_hint("Walkaround video", "optional: a slow walk around the still scene",
+                                                   self.walk)
+            ui.same_line()
+            if ui.button("Browse##walk"):
+                p = lf.ui.open_video_file_dialog()
+                if p:
+                    self.walk = p
+            if self.walk:
+                ui.same_line()
+                if ui.button("Clear##walk"):
+                    self.walk = ""
             _, self.scene_name = ui.input_text_with_hint("Scene name", "default: <videos folder>_scene", self.scene_name)
             _, self.prep_seconds = ui.input_float("Clip length (s)", self.prep_seconds, 1.0, 5.0, "%.1f")
             _, self.prep_start = ui.input_float("Start at (s)", self.prep_start, 1.0, 10.0, "%.1f")
