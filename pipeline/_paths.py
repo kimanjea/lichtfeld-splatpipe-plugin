@@ -6,6 +6,7 @@ variable (the plugin sets them from its settings / the running LichtFeld), else 
   SPLATPIPE_COLMAP     COLMAP executable (CUDA build) (else `colmap` on PATH)
   SPLATPIPE_LICHTFELD  LichtFeld-Studio executable    (the plugin passes the running one)
   SPLATPIPE_LFS_PYTHON LichtFeld's python folders, os.pathsep-separated (lichtfeld_sessions; the plugin passes them)
+  SPLATPIPE_MCP_URL    the LichtFeld window's MCP server (the plugin passes its own; else 127.0.0.1:45677)
 
 Importing this module also puts the pipeline folder itself on sys.path, so the vendored helpers (colmap_io,
 colmap_bin, gsplat_moments) import from here.

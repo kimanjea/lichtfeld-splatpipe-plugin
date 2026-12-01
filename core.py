@@ -93,6 +93,11 @@ def _export_tool_env():
             dirs.append(str(d.parent if mod == "lichtfeld_sessions" else d))
     if dirs:
         os.environ["SPLATPIPE_LFS_PYTHON"] = os.pathsep.join(dict.fromkeys(dirs))
+    try:                                   # the MCP server of THIS LichtFeld (scene setup trains the starting splat in it)
+        port = lf.ui.get_mcp_port_override() or int(lf.ui.get_mcp_preferences().get("port", 45677))
+        os.environ["SPLATPIPE_MCP_URL"] = f"http://127.0.0.1:{int(port)}/mcp"
+    except Exception:  # noqa: BLE001  (older LichtFeld: the pipeline's default port)
+        pass
     for key, env in (("ffmpeg", "SPLATPIPE_FFMPEG"), ("colmap", "SPLATPIPE_COLMAP")):
         if s.get(key):
             os.environ[env] = s[key]
@@ -199,6 +204,7 @@ class Job:
         self.thread = threading.Thread(target=self._run, daemon=True)
 
     def start(self):
+        _export_tool_env()                     # current settings + this window's MCP port, for the child processes
         self.thread.start()
         return self
 

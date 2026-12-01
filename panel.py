@@ -179,6 +179,22 @@ class SplatPipePanel(lf.ui.Panel):
         self.setup = None
         self.guide = 0                 # focus-box guide: auto / points / base / moment
         self.err = False
+        self._set_open = {}            # section label -> open/closed on the next frame
+        self._hdr = {}                 # section label -> (id generation, forced state)
+
+    def open_section(self, label, is_open=True):
+        """Open (or close) a collapsible section on the next frame, e.g. Settings when a tool is missing."""
+        self._set_open[label] = is_open
+
+    def _header(self, ui, label, default_open):
+        """A collapsible section that open_section can open/close: LichtFeld's panels only take default_open when a
+        header is first made, so a request gives the header a fresh id (same visible label) with the wanted state."""
+        gen, want = self._hdr.get(label, (0, None))
+        if label in self._set_open:
+            gen, want = gen + 1, self._set_open.pop(label)
+            self._hdr[label] = (gen, want)
+        return ui.collapsing_header(f"{label}##{gen}" if gen else label,
+                                    default_open=default_open if want is None else want)
 
     def _act(self, fn, *a, ok=None, **k):
         """Run a panel action: any failure becomes a readable message in the panel (never a broken panel)."""
@@ -192,6 +208,8 @@ class SplatPipePanel(lf.ui.Panel):
         self.err = not r.get("success", True)
         if self.err:
             self.msg = "Error: " + str(r.get("error") or r.get("message") or "failed")
+            if any(w in self.msg.lower() for w in ("python", "colmap", "ffmpeg", "settings", "torch", "gsplat")):
+                self.open_section("Settings (tools)")        # a tool problem: show where to fix it
         elif ok:
             self.msg = ok(r) if callable(ok) else ok
         return r
@@ -239,7 +257,7 @@ class SplatPipePanel(lf.ui.Panel):
         ui.heading("SplatPipe 4DGS")
         ui.text_disabled("LichtFeld moments, then the SplatPipe 4D (spacetime) trainer. Both show live in External "
                          "training.")
-        if ui.collapsing_header("1. Scene setup (from camera videos)", default_open=not self.job_dir):
+        if self._header(ui, "1. Scene setup (from camera videos)", not self.job_dir):
             ui.text_disabled("A folder with one video per camera, all filming the same moment (1-30 cameras). Optional: a "
                              "walkaround video of the still scene (needed for 1-5 cameras). Syncs, extracts frames, "
                              "solves the cameras (COLMAP) and trains the starting splat here in LichtFeld.")
@@ -301,7 +319,7 @@ class SplatPipePanel(lf.ui.Panel):
                                                           "v8 (motion warm-up + fast frames)", "v7 (website recipe)"])
         _, self.stage = ui.combo("Stages", self.stage, ["both", "LichtFeld moments only", "4D (spacetime) only"])
 
-        if ui.collapsing_header("Settings (tools)", default_open=not core.settings()["python"]):
+        if self._header(ui, "Settings (tools)", not core.settings()["python"]):
             ui.text_disabled("SplatPipe runs its trainers in a Python with torch + gsplat (CUDA). Installed from the "
                              "store, that's the plugin's own .venv. ffmpeg and COLMAP come from PATH unless set here.")
             _, self.set_python = ui.input_text_with_hint("Python", "python.exe with torch + gsplat", self.set_python)
@@ -316,6 +334,9 @@ class SplatPipePanel(lf.ui.Panel):
                     self.msg = "settings saved"
                 if row.button("Check setup"):
                     self.setup = core.check_setup()
+                    c = self.setup
+                    ok = c["python_ok"] and c["torch_gsplat_cuda"] and "not found" not in (c["ffmpeg"] + c["colmap"])
+                    self.msg = "setup ok" if ok else "Error: setup incomplete: see the lines under Check setup"
             if self.setup:
                 c = self.setup
                 ui.text_disabled(f"Python: {c['python']} ({'ok' if c['python_ok'] else 'missing'}), torch + gsplat + "
@@ -323,7 +344,7 @@ class SplatPipePanel(lf.ui.Panel):
                 ui.text_disabled(f"ffmpeg: {c['ffmpeg']} | COLMAP: {c['colmap']} | runs: {c['runs']}")
                 ui.text_disabled(f"LichtFeld (for the moments): {c.get('lichtfeld', '?')}")
 
-        if ui.collapsing_header("Speed", default_open=True):
+        if self._header(ui, "Speed", True):
             _, self.steps = ui.input_int("4D steps", self.steps, 500, 5000)
             _tip(ui, "Spacetime training steps. 0 = the recipe's own (v8 lean: 3,750 for 3 s, 10,000 for 10 s).")
             _, self.moment_iters = ui.input_int("Steps per moment", self.moment_iters, 50, 500)
@@ -334,7 +355,7 @@ class SplatPipePanel(lf.ui.Panel):
             if ui.button(f"Trim base to {self.base_keep:,} (now {base_n:,})##trim", (-1, 0)):
                 self._act(core.trim_base, self.job_dir, self.base_keep, ok=lambda r: r.get("message", "trimmed"))
 
-        if ui.collapsing_header("Focus box", default_open=True):
+        if self._header(ui, "Focus box", True):
             ui.text_disabled("A box around the subject (actor, what he handles, a dog): spare splats move there and "
                              "training draws just the box in its focus steps. Same steps, same splat count.")
             _, self.use_boxes = ui.checkbox("Train with focus boxes", self.use_boxes)

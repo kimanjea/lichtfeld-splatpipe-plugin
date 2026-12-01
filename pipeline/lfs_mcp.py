@@ -1,4 +1,5 @@
-"""Drive a running LichtFeld Studio through its MCP server (plain HTTP JSON-RPC at 127.0.0.1:45677/mcp).
+"""Drive a running LichtFeld Studio through its MCP server (plain HTTP JSON-RPC; the plugin passes its own window's
+address in SPLATPIPE_MCP_URL, else 127.0.0.1:45677/mcp, LichtFeld's default).
 
 usage:
   python lfs_mcp.py tools                                  list the MCP tools
@@ -8,11 +9,12 @@ usage:
 """
 import argparse
 import json
+import os
 import sys
 import time
 import urllib.request
 
-ENDPOINT = "http://127.0.0.1:45677/mcp"
+ENDPOINT = os.environ.get("SPLATPIPE_MCP_URL", "").strip() or "http://127.0.0.1:45677/mcp"
 
 
 def post(payload):

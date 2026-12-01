@@ -186,7 +186,8 @@ rejected, not ignored.
 | `open_dataset` | `path`, `output?` |
 
 The pipeline scripts read their tools from environment variables that the plugin sets for them:
-`SPLATPIPE_FFMPEG`, `SPLATPIPE_COLMAP`, `SPLATPIPE_LICHTFELD` and `SPLATPIPE_LFS_PYTHON`.
+`SPLATPIPE_FFMPEG`, `SPLATPIPE_COLMAP`, `SPLATPIPE_LICHTFELD`, `SPLATPIPE_LFS_PYTHON` and `SPLATPIPE_MCP_URL` (this
+window's MCP server, so a changed MCP port works).
 
 ## License
 
