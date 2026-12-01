@@ -36,8 +36,6 @@ __import__("sys").path.insert(0, __import__("os").path.dirname(__import__("os").
 import _paths  # noqa: E402,F401  (tool paths, vendored helpers on sys.path)
 FF = _paths.FFMPEG
 FP = _paths.FFPROBE
-__import__("sys").path.insert(0, __import__("os").path.dirname(__import__("os").path.abspath(__file__)))
-import _paths  # noqa: E402,F401  (tool paths, vendored helpers on sys.path)
 COLMAP = _paths.COLMAP
 VIDEO = {".mp4", ".mov", ".mkv", ".avi", ".m4v"}
 

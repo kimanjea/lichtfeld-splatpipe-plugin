@@ -56,9 +56,17 @@ TIPS = {
     "Box margin": "Extra room around the found motion, as a share of the box size, so arms and hands stay inside.",
     "Auto box: where it moves most": "Find the box from the trained LichtFeld moments and place it in the scene "
                                      "(orange) so you can check or adjust it.",
-    "Show a moment": "Show one moment of the clip here, to draw or adjust boxes on.",
-    "Add box": "Add a box (orange corners + crop box). Select 'Focus N' and move/resize its crop box over the subject.",
-    "Save boxes": "Save every 'Focus N' box for training.",
+    "Guide": "What to show here as a guide for drawing boxes. camera-solve points: the scene's point cloud, ready "
+             "right after Set up scene. starting splat: the still scene as splats. a trained moment: the subject "
+             "mid-motion (after the LichtFeld moments). auto: the best one that exists. All share training's "
+             "coordinates, so a box drawn on any of them lands in the right place.",
+    "Show guide": "Show the chosen guide in the viewport. Orbit around it to see where the subject is, then Add box.",
+    "Clear guide": "Remove the guide from the scene. Your boxes stay.",
+    "Add box": "Add a box (orange corners + crop box) in the middle of the guide (shows the camera-solve points "
+               "first if nothing is shown). Select 'Focus N' in the scene list and move/resize its crop box over "
+               "the subject, from at least two viewing angles.",
+    "Save boxes": "Save every 'Focus N' box to <scene job>/focus_boxes.json for training. Save again after every "
+                  "change.",
     "Motion only inside the box": "Only splats inside the box get moving copies, so the subject gets many more of "
                                   "them for the same splat count.",
     "Moving if it travels (share of scene)": "Without box-only motion: how far a splat must travel (share of the "
@@ -169,6 +177,24 @@ class SplatPipePanel(lf.ui.Panel):
         self.set_python, self.set_runs = st["python"], st["runs"]
         self.set_ffmpeg, self.set_colmap = st["ffmpeg"], st["colmap"]
         self.setup = None
+        self.guide = 0                 # focus-box guide: auto / points / base / moment
+        self.err = False
+
+    def _act(self, fn, *a, ok=None, **k):
+        """Run a panel action: any failure becomes a readable message in the panel (never a broken panel)."""
+        try:
+            r = fn(*a, **k)
+        except Exception as e:  # noqa: BLE001
+            r = {"success": False, "error": f"{type(e).__name__}: {e}"}
+            lf.log.error(f"SplatPipe: {getattr(fn, '__name__', 'action')} failed: {e}")
+        if not isinstance(r, dict):
+            r = {"success": True, "result": r}
+        self.err = not r.get("success", True)
+        if self.err:
+            self.msg = "Error: " + str(r.get("error") or r.get("message") or "failed")
+        elif ok:
+            self.msg = ok(r) if callable(ok) else ok
+        return r
 
     # ------------------------------------------------------------------ helpers
     def _moments_dir(self):
@@ -195,7 +221,16 @@ class SplatPipePanel(lf.ui.Panel):
 
     # ------------------------------------------------------------------ draw
     def draw(self, ui):
-        ui = _Tipped(ui)
+        try:
+            self._draw(_Tipped(ui))
+        except Exception as e:  # noqa: BLE001
+            ui.text_wrapped(f"SplatPipe panel error: {type(e).__name__}: {e} (details in the LichtFeld log)")
+            if getattr(self, "_logged", None) != str(e):
+                self._logged = str(e)
+                import traceback
+                lf.log.error("SplatPipe panel: " + traceback.format_exc())
+
+    def _draw(self, ui):
         failed = [j for j in core.JOBS if j.state == "failed"]
         if failed and getattr(self, "_seen_fail", None) != failed[-1].id:
             ui.text_wrapped(f"FAILED: {failed[-1].title}: {failed[-1].detail}")
@@ -243,12 +278,12 @@ class SplatPipePanel(lf.ui.Panel):
                                 "window: use File > New (save first if you need it), then Set up scene.")
             if ui.button_styled("Set up scene", "primary", (-1, 0)):
                 out = str(core.Path(core.settings()["runs"]) / self.scene_name) if self.scene_name else ""
-                r = core.prepare_4d(self.videos, out, self.walk, self.prep_seconds, 30.0, self.prep_start, 1280,
-                                    self.held_out, ["auto", "timestamps", "audio", "motion", "none"][self.sync],
-                                    int(self.base_steps))
+                r = self._act(core.prepare_4d, self.videos, out, self.walk, self.prep_seconds, 30.0, self.prep_start,
+                              1280, self.held_out, ["auto", "timestamps", "audio", "motion", "none"][self.sync],
+                              int(self.base_steps),
+                              ok=lambda r: f"started {r['job']}: scene setup -> {r['out']} (then train below)")
                 if r.get("success"):
                     self.job_dir, self.seconds = r["out"], self.prep_seconds
-                self.msg = r.get("error") or f"started {r['job']}: scene setup -> {r['out']} (then train below)"
         ui.separator()
         ui.heading("2. Train")
         _, self.job_dir = ui.input_text_with_hint("Scene job", "multi-camera scene folder (has rig.json)", self.job_dir)
@@ -297,8 +332,7 @@ class SplatPipePanel(lf.ui.Panel):
             _, self.base_keep = ui.input_int("Base splats", self.base_keep, 10000, 100000)
             _tip(ui, "Each LichtFeld moment trains every splat of the starting splat: fewer = faster moments.")
             if ui.button(f"Trim base to {self.base_keep:,} (now {base_n:,})##trim", (-1, 0)):
-                r = core.trim_base(self.job_dir, self.base_keep)
-                self.msg = r["message"]
+                self._act(core.trim_base, self.job_dir, self.base_keep, ok=lambda r: r.get("message", "trimmed"))
 
         if ui.collapsing_header("Focus box", default_open=True):
             ui.text_disabled("A box around the subject (actor, what he handles, a dog): spare splats move there and "
@@ -308,31 +342,36 @@ class SplatPipePanel(lf.ui.Panel):
                                        ["auto", "cameras (where the videos change; side-by-side rigs)",
                                         "splats (splats that travel)"])
             _, self.box_pad = ui.slider_float("Box margin", self.box_pad, 0.0, 0.6)
-            if ui.button("Auto box: where it moves most", (-1, 0)):
-                src = self._moments_dir()
-                if src and core.Path(src).exists():
-                    out = core.Path(self.job_dir) / "focus_boxes.json"
-                    r = core.auto_focus_box(src, str(out), FIND_BY[self.find_by], self.box_pad)
-                    if r.get("success"):
-                        self.boxes_file, self.use_boxes = r["file"], True
-                    self.msg = r.get("error") or f"{r['box']} placed around the motion; adjust, then Save"
-                else:
-                    self.msg = "train the LichtFeld moments first (the box is found from them)"
+            _, self.guide = ui.combo("Guide", self.guide, ["auto (best available)",
+                                                         "camera-solve points (right after Set up scene)",
+                                                         "starting splat", "a trained moment"])
             with ui.row() as row:
-                if row.button("Show a moment##focus"):
-                    src = self._moments_dir()
-                    p = src if src and core.Path(src).exists() else lf.ui.open_folder_dialog("Clip folder", "")
-                    if p:
-                        self.msg = str(core.focus_scene(p).get("error") or "moment shown: add or adjust boxes")
+                if row.button("Show guide"):
+                    self._act(core.focus_guide, self.job_dir, core.GUIDES[self.guide], self._moments_dir(),
+                              ok=lambda r: f"guide shown: {core.guide_info() or r.get('shown', '')}. Orbit to find "
+                                           "the subject, then Add box")
+                if row.button("Clear guide"):
+                    self._act(core.clear_guide, ok="guide removed (boxes kept)")
+            if core.guide_info():
+                ui.text_disabled(f"guide: {core.guide_info()}")
+            with ui.row() as row:
                 if row.button("Add box"):
-                    r = core.add_focus_box()
-                    self.msg = r.get("error") or f"{r['box']} added: select it and move/resize its crop box"
+                    self._act(core.add_focus_box, job_dir=self.job_dir,
+                              ok=lambda r: f"{r['box']} added: select it in the scene list and move/resize its crop "
+                                           "box over the subject, then Save boxes")
                 if row.button("Save boxes"):
                     out = core.Path(self.job_dir) / "focus_boxes.json" if self.job_dir else ""
-                    r = core.save_focus_boxes(str(out) if out else "")
+                    r = self._act(core.save_focus_boxes, str(out) if out else "",
+                                  ok=lambda r: f"saved {len(r['boxes'])} box(es) to {r['file']}")
                     if r.get("success"):
                         self.boxes_file, self.use_boxes = r["file"], True
-                    self.msg = r.get("error") or f"saved {len(r['boxes'])} box(es) to {r['file']}"
+            if ui.button("Auto box: where it moves most", (-1, 0)):
+                out = core.Path(self.job_dir) / "focus_boxes.json" if self.job_dir else ""
+                r = self._act(core.auto_focus_box, self._moments_dir(), str(out), FIND_BY[self.find_by],
+                              self.box_pad, job_dir=self.job_dir,
+                              ok=lambda r: f"{r['box']} placed around the motion; check it, adjust, then Save boxes")
+                if r.get("success"):
+                    self.boxes_file, self.use_boxes = r["file"], True
             if not self.boxes_file and self.job_dir and (core.Path(self.job_dir) / "focus_boxes.json").exists():
                 self.boxes_file = str(core.Path(self.job_dir) / "focus_boxes.json")
             ui.text_disabled(f"boxes: {self.boxes_file or 'none yet'}")
@@ -355,11 +394,11 @@ class SplatPipePanel(lf.ui.Panel):
 
         ui.text_disabled(f"4D flags: {self._extra()}")
         if ui.button_styled("Train 4DGS", "primary", (-1, 0)):
-            r = core.train_4d(self.job_dir, self.name, self.seconds, RECIPES[self.recipe], STAGES[self.stage],
-                              iters=int(self.steps), moments_dir=self._moments_dir(), extra=self._extra(),
-                              focus_boxes=self.boxes_file if (self.use_boxes and self.boxes_file) else "",
-                              moment_iters=int(self.moment_iters))
-            self.msg = r.get("error") or f"started {r['job']}: {', '.join(r['stages'])}"
+            self._act(core.train_4d, self.job_dir, self.name, self.seconds, RECIPES[self.recipe], STAGES[self.stage],
+                      iters=int(self.steps), moments_dir=self._moments_dir(), extra=self._extra(),
+                      focus_boxes=self.boxes_file if (self.use_boxes and self.boxes_file) else "",
+                      moment_iters=int(self.moment_iters),
+                      ok=lambda r: f"started {r['job']}: {', '.join(r['stages'])}")
         if self.msg:
             ui.text_wrapped(self.msg)
 
@@ -384,10 +423,10 @@ class SplatPipePanel(lf.ui.Panel):
                     j.stop()
                 if i["state"] == "done" and "4DGS" in i["title"] and row.button(f"Play result##{i['id']}"):
                     run = i["title"].split("4DGS ", 1)[1].split(" (", 1)[0]
-                    r = core.load_sequence(str(core.Path(core.settings()["runs"]) / run))
-                    self.msg = r.get("error") or f"playing {run} in the sequencer: orbit, zoom, scrub"
+                    self._act(core.load_sequence, str(core.Path(core.settings()["runs"]) / run),
+                              ok=f"playing {run} in the sequencer: orbit, zoom, scrub")
                 if row.button(f"Watch##{i['id']}"):
                     label = "spacetime 4D" if "spacetime" in i["stage"] else "4D moments"
-                    self.msg = str(core.watch(label))
+                    self._act(core.watch, label, ok=lambda r: f"External training: connecting to {r.get('label') or label}")
         if any(j.state == "running" for j in core.JOBS):
             lf.ui.request_redraw(1.0)

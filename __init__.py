@@ -4,7 +4,11 @@ Panel: SplatPipe (main panel tab). MCP: every action is a plugin capability, cal
 `plugin_invoke {"capability": "splatpipe.<name>", "args": {...}}` (list them with `plugin_list`):
 
   splatpipe.train_4d       {job_dir, name?, seconds?, recipe?: v8lean|v8fast|v8|v7, stages?: both|moments|spacetime, iters?, scene?, watch?, moments?, extra?, focus_boxes?}
-  splatpipe.focus_scene    {path}   splatpipe.add_focus_box {size?, center?}   splatpipe.save_focus_boxes {out?}   splatpipe.auto_focus_box {src, out?}
+  splatpipe.focus_guide    {job_dir, source?: auto|points|base|moment, moments?}   point cloud / splat to draw boxes on
+  splatpipe.clear_guide    {}                    remove the guide (boxes stay)
+  splatpipe.focus_scene    {path}   splatpipe.add_focus_box {size?, center?, job_dir?}   splatpipe.save_focus_boxes {out?}
+  splatpipe.auto_focus_box {src, out?, by?: auto|cameras|splats, pad?, job_dir?}
+  splatpipe.trim_base      {job_dir, keep?}      splatpipe.settings {python?, runs?, ffmpeg?, colmap?}   splatpipe.check_setup {}
   splatpipe.prepare_4d     {videos, out?, walkaround?, seconds?, fps?, start?, width?, held_out?, sync?: auto|timestamps|audio|motion|none, base_steps?, then_recipe?: v8lean|v8fast|v8|v7}
   splatpipe.status         {}                    every job: stage, progress, last lines, log path
   splatpipe.stop           {job}
@@ -57,9 +61,15 @@ def on_load():
     _cap("focus_scene", lambda a: core.focus_scene(a["path"]),
          "Show one moment of a clip (run/moments folder or .ply) to draw focus boxes on (replaces the scene)",
          {"path": S}, ["path"])
-    _cap("add_focus_box", lambda a: core.add_focus_box(a.get("size", 0), a.get("center")),
-         "Add a focus box (orange marker + crop box) to move/resize over where 4D training should focus",
-         {"size": {"type": ["number", "array"]}, "center": {"type": "array", "items": N}})
+    _cap("add_focus_box", lambda a: core.add_focus_box(a.get("size", 0), a.get("center"), a.get("job_dir", "")),
+         "Add a focus box (orange marker + crop box) to move/resize over where 4D training should focus; with "
+         "job_dir and nothing shown, shows the scene's camera-solve points first",
+         {"size": {"type": ["number", "array"]}, "center": {"type": "array", "items": N}, "job_dir": S})
+    _cap("focus_guide", lambda a: core.focus_guide(a["job_dir"], a.get("source", "auto"), a.get("moments", "")),
+         "Show a guide to draw focus boxes on: the scene's camera-solve point cloud (points), starting splat (base), "
+         "a trained moment (moment), or the best available (auto)",
+         {"job_dir": S, "source": S, "moments": S}, ["job_dir"])
+    _cap("clear_guide", lambda a: core.clear_guide(), "Remove the focus-box guide from the scene (boxes stay)")
     _cap("settings", lambda a: {"success": True, "settings": core.save_settings(**a) if a else core.settings()},
          "Read SplatPipe's settings, or set them: python (torch + gsplat), runs folder, ffmpeg, colmap",
          {"python": S, "runs": S, "ffmpeg": S, "colmap": S})
@@ -69,9 +79,9 @@ def on_load():
          "Trim a scene's starting splat to its N most visible splats (faster moments); original kept",
          {"job_dir": S, "keep": N}, ["job_dir"])
     _cap("auto_focus_box", lambda a: core.auto_focus_box(a["src"], a.get("out", ""), a.get("by", "auto"),
-                                                          float(a.get("pad", 0.25))),
+                                                          float(a.get("pad", 0.25)), a.get("job_dir", "")),
          "Box around where the clip moves most (run or moments folder): placed as 'Focus N' and saved",
-         {"src": S, "out": S, "by": S, "pad": N}, ["src"])
+         {"src": S, "out": S, "by": S, "pad": N, "job_dir": S}, ["src"])
     _cap("save_focus_boxes", lambda a: core.save_focus_boxes(a.get("out", "")),
          "Save every 'Focus N' box to JSON for train_4d(focus_boxes=...)", {"out": S})
     _cap("prepare_4d", lambda a: core.prepare_4d(a["videos"], a.get("out", ""), a.get("walkaround", ""),

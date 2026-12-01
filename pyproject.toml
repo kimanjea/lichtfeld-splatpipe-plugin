@@ -16,6 +16,16 @@ dependencies = [
     "scipy>=1.11",
 ]
 
+# PyPI's torch wheel for Windows is CPU-only: take torch from PyTorch's CUDA 13.0 index instead (LichtFeld installs
+# the plugin's .venv with `uv sync`, which reads this). gsplat compiles its kernels against this torch on first use.
+[tool.uv.sources]
+torch = [{ index = "pytorch-cu130", marker = "sys_platform == 'win32' or sys_platform == 'linux'" }]
+
+[[tool.uv.index]]
+name = "pytorch-cu130"
+url = "https://download.pytorch.org/whl/cu130"
+explicit = true
+
 [project.urls]
 Repository = "https://github.com/kimanjea/lichtfeld-splatpipe-plugin"
 Issues = "https://github.com/kimanjea/lichtfeld-splatpipe-plugin/issues"

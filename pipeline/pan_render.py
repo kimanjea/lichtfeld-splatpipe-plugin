@@ -22,8 +22,6 @@ __import__("sys").path.insert(0, __import__("os").path.dirname(__import__("os").
 import _paths  # noqa: E402,F401  (tool paths, vendored helpers on sys.path)
 from gsplat_moments import load_gsplat, read_ply  # noqa: E402
 
-__import__("sys").path.insert(0, __import__("os").path.dirname(__import__("os").path.abspath(__file__)))
-import _paths  # noqa: E402,F401  (tool paths, vendored helpers on sys.path)
 FF = _paths.FFMPEG
 ap = argparse.ArgumentParser()
 ap.add_argument("out")

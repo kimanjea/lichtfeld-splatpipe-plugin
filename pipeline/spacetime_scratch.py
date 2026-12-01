@@ -34,8 +34,6 @@ import torch
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 __import__("sys").path.insert(0, __import__("os").path.dirname(__import__("os").path.abspath(__file__)))
 import _paths  # noqa: E402,F401  (tool paths, vendored helpers on sys.path)
-__import__("sys").path.insert(0, __import__("os").path.dirname(__import__("os").path.abspath(__file__)))
-import _paths  # noqa: E402,F401  (tool paths, vendored helpers on sys.path)
 from gsplat_moments import gauss_window, load_gsplat, read_ply, ssim, write_ply  # noqa: E402
 from colmap_io import _qvec_to_rot, read_images_raw  # noqa: E402
 

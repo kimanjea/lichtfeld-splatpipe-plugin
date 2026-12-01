@@ -457,16 +457,164 @@ def _focus_nodes(sc):
 
 
 _FOCUS_REF = {"name": ""}                      # the frame focus_scene loaded (load_file adds it, in the background)
+GUIDE_PREFIX = "SplatPipe guide"
+_GUIDE = {"name": "", "lo": None, "hi": None, "center": None, "what": ""}   # the guide shown to draw boxes on (bounds kept here too)
+GUIDES = ["auto", "points", "base", "moment"]
+
+
+def _is_type(n, kind):
+    return str(n.type).upper().endswith(kind)
 
 
 def _reference_node(sc):
-    """The clip the boxes are drawn on: the frame focus_scene loaded, else the biggest splat in the scene."""
-    cand = [n for n in sc.get_nodes() if str(n.type).endswith("SPLAT") and not n.name.startswith(FOCUS_PREFIX)
-            and n.gaussian_count > 0]
-    for n in cand:
-        if n.name == _FOCUS_REF["name"]:
+    """What the boxes are drawn on: the guide / frame shown last, else the point-cloud guide, else the biggest splat."""
+    nodes = list(sc.get_nodes())
+    for n in nodes:
+        if n.name and n.name in (_FOCUS_REF["name"], _GUIDE["name"]):
             return n
+    for n in nodes:
+        if _is_type(n, "POINTCLOUD") and n.name.startswith(GUIDE_PREFIX):
+            return n
+    cand = [n for n in nodes if _is_type(n, "SPLAT") and not n.name.startswith(FOCUS_PREFIX)
+            and getattr(n, "gaussian_count", 0) > 0]
     return max(cand, key=lambda n: n.gaussian_count) if cand else None
+
+
+def _read_points3d(model_dir, limit=300_000):
+    """COLMAP sparse points (xyz, rgb uint8) from points3D.bin, keeping well-seen points (3+ views, error < 2 px)."""
+    import struct
+    import numpy as np
+    xyz, rgb, good = [], [], []
+    with open(Path(model_dir) / "points3D.bin", "rb") as f:
+        (n,) = struct.unpack("<Q", f.read(8))
+        step = max(1, n // limit)
+        for i in range(n):
+            _pid, x, y, z, r, g, b, err, track = struct.unpack("<Q3d3BdQ", f.read(51))
+            f.seek(8 * track, 1)
+            if i % step == 0:
+                xyz.append((x, y, z))
+                rgb.append((r, g, b))
+                good.append(track >= 3 and err < 2.0)
+    xyz = np.array(xyz, np.float64).reshape(-1, 3)
+    rgb = np.array(rgb, np.uint8).reshape(-1, 3)
+    good = np.array(good, bool)
+    if good.sum() >= 500:
+        xyz, rgb = xyz[good], rgb[good]
+    if len(xyz) >= 50:                                   # drop far strays so the box starts at a sensible size
+        lo, hi = np.percentile(xyz, 1, 0), np.percentile(xyz, 99, 0)
+        keep = np.all((xyz >= lo - 0.25 * (hi - lo)) & (xyz <= hi + 0.25 * (hi - lo)), axis=1)
+        xyz, rgb = xyz[keep], rgb[keep]
+    return xyz, rgb
+
+
+def clear_guide():
+    """Remove the guide (point cloud / starting splat / moment shown to draw boxes on). The boxes stay."""
+    sc = lf.get_scene()
+    names = [n.name for n in sc.get_nodes() if n.name.startswith(GUIDE_PREFIX)
+             or (n.name and n.name in (_GUIDE["name"], _FOCUS_REF["name"]) and not n.name.startswith(FOCUS_PREFIX))]
+    for name in dict.fromkeys(names):
+        try:
+            sc.remove_node(name)
+        except Exception:  # noqa: BLE001  (already gone)
+            pass
+    _GUIDE.update(name="", lo=None, hi=None, center=None, what="")
+    _FOCUS_REF["name"] = ""
+    sc.notify_changed()
+    return {"success": True, "removed": names}
+
+
+def focus_guide(job_dir="", source="auto", moments=""):
+    """Show a guide to draw focus boxes on, in the same coordinates training uses:
+      points  the scene's camera-solve point cloud (exists right after the camera solve; light and quick)
+      base    the scene's starting splat (base/base.ply)
+      moment  the middle moment of the trained LichtFeld moments (shows the subject mid-motion)
+      auto    moment if the moments exist, else base, else points."""
+    import numpy as np
+    if source not in GUIDES:
+        return {"success": False, "error": f"source must be one of {GUIDES}, got {source!r}"}
+    job = Path(job_dir) if job_dir else None
+    if job is None or not (job / "rig.json").exists():
+        if source == "moment" and moments:
+            return focus_scene(moments)
+        return {"success": False, "error": "pick the scene job first (the folder with rig.json that Set up scene "
+                                           "makes)"}
+    rig = json.loads((job / "rig.json").read_text())
+    model = Path(rig.get("model") or job / "rig_model")
+    base = job / "base" / "base.ply"
+    has_moments = bool(moments) and any((Path(moments) / "sequence").glob("frame_*.ply"))
+    if source == "auto":
+        source = "moment" if has_moments else "base" if base.exists() else "points"
+    if source == "moment" and not has_moments:
+        return {"success": False, "error": "no trained moments yet: train with Stages = LichtFeld moments only first, "
+                                           "or use the camera-solve points"}
+    if source == "base" and not base.exists():
+        return {"success": False, "error": f"{base} not found: the starting splat wasn't trained (use the "
+                                           "camera-solve points instead)"}
+    if source == "points" and not (model / "points3D.bin").exists():
+        return {"success": False, "error": f"no camera solve in {model} (points3D.bin): run Set up scene first"}
+    clear_guide()
+    if source == "moment":
+        r = focus_scene(moments)
+        if r.get("success"):
+            _GUIDE["what"] = "a trained moment (the clip's middle frame)"
+        return r
+    if source == "base":
+        lf.load_file(str(base))
+        _FOCUS_REF["name"] = base.stem
+        _GUIDE.update(name=base.stem, what="the starting splat")
+        try:
+            _set_guide_stats(_ply_xyz(base))
+        except Exception:  # noqa: BLE001
+            pass
+        return {"success": True, "guide": "base", "shown": str(base), "node": base.stem,
+                "next": "it loads in a second or two; then Add box"}
+    xyz, rgb = _read_points3d(model)
+    if len(xyz) == 0:
+        return {"success": False, "error": f"the camera solve in {model} has no points"}
+    sc = lf.get_scene()
+    name = f"{GUIDE_PREFIX}: camera-solve points ({job.name})"
+    nid = sc.add_point_cloud(name, lf.Tensor.from_numpy(np.ascontiguousarray(xyz, np.float32)),
+                             lf.Tensor.from_numpy(np.ascontiguousarray(rgb, np.uint8)))
+    if nid is None or nid < 0:
+        return {"success": False, "error": "LichtFeld refused the point cloud"}
+    sc.notify_changed()
+    _GUIDE.update(name=name, what=f"camera-solve points ({len(xyz):,})")
+    _set_guide_stats(xyz)
+    return {"success": True, "guide": "points", "node": name, "points": int(len(xyz)),
+            "next": "Add box, then select 'Focus N' and move/resize its crop box over the subject"}
+
+
+def _ply_xyz(path, limit=400_000):
+    """Splat positions from a binary little-endian PLY (float32 x, y, z among float32 properties), subsampled."""
+    import numpy as np
+    with open(path, "rb") as f:
+        props, n = [], 0
+        while True:
+            line = f.readline()
+            if not line:
+                raise ValueError(f"{path}: no PLY header end")
+            t = line.decode("ascii", "replace").strip()
+            if t.startswith("format") and "binary_little_endian" not in t:
+                raise ValueError(f"{path}: not a binary little-endian PLY")
+            if t.startswith("element vertex"):
+                n = int(t.split()[-1])
+            elif t.startswith("property"):
+                if t.split()[1] not in ("float", "float32"):
+                    raise ValueError(f"{path}: non-float property {t}")
+                props.append(t.split()[-1])
+            elif t == "end_header":
+                break
+        d = np.fromfile(f, np.float32, count=n * len(props)).reshape(n, len(props))
+    ix = [props.index(k) for k in ("x", "y", "z")]
+    return d[:: max(1, n // limit), ix].astype(np.float64)
+
+
+def _set_guide_stats(xyz):
+    """Where a new box starts: the dense middle of the guide (median), sized from its 5-95 % spread, so far
+    background points don't drag the first box off the subject."""
+    import numpy as np
+    xyz = np.asarray(xyz, np.float64)
+    _GUIDE.update(lo=np.percentile(xyz, 5, 0), hi=np.percentile(xyz, 95, 0), center=np.median(xyz, 0))
 
 
 def focus_scene(path):
@@ -485,20 +633,53 @@ def focus_scene(path):
         return {"success": False, "error": f"{p} not found"}
     lf.load_file(str(p))
     _FOCUS_REF["name"] = p.stem
+    _GUIDE.update(name=p.stem, what=f"moment {p.stem}", center=None, lo=None, hi=None)
+    try:
+        _set_guide_stats(_ply_xyz(p))
+    except Exception:  # noqa: BLE001  (box then starts from LichtFeld's bounds)
+        pass
     return {"success": True, "shown": str(p), "node": p.stem,
             "next": "add_focus_box, move/resize it, then save_focus_boxes"}
 
 
-def add_focus_box(size=0.0, center=None):
-    """Add a focus box (marker + crop box) at the middle of the shown clip (or `center`), `size` = half side, or
-    [hx, hy, hz] half sizes per axis (default 15% of the clip's bounds)."""
+
+
+def guide_info():
+    return _GUIDE["what"]
+
+
+def _start_box(sc, ref):
+    """(centre, lo, hi) a new box starts from: the guide's dense middle when known, else the node's bounds."""
+    import numpy as np
+    if ref.name == _GUIDE["name"] and _GUIDE["center"] is not None:
+        return np.array(_GUIDE["center"]), np.array(_GUIDE["lo"]), np.array(_GUIDE["hi"])
+    b = None
+    try:
+        b = sc.get_node_bounds(ref.id)
+    except Exception:  # noqa: BLE001
+        pass
+    if b is None:
+        raise RuntimeError(f"LichtFeld has no bounds for '{ref.name}' yet (still loading?): try again in a moment")
+    lo, hi = (np.array(v, dtype=np.float64) for v in b)
+    return (lo + hi) / 2, lo, hi
+
+
+def add_focus_box(size=0.0, center=None, job_dir=""):
+    """Add a focus box (marker + crop box) at the middle of the guide (or `center`), `size` = half side, or
+    [hx, hy, hz] half sizes per axis (default 15% of the guide's bounds). With nothing shown and a job_dir, shows
+    the scene's camera-solve points first, so there is always something to draw on."""
     import numpy as np
     sc = lf.get_scene()
     ref = _reference_node(sc)
+    if ref is None and job_dir:
+        g = focus_guide(job_dir, "points")
+        if not g.get("success"):
+            return g
+        ref = _reference_node(sc)
     if ref is None:
-        return {"success": False, "error": "show a clip first (focus_scene)"}
-    lo, hi = (np.array(v, dtype=np.float64) for v in sc.get_node_bounds(ref.id))
-    c = np.array(center if center is not None else (lo + hi) / 2, dtype=np.float64)
+        return {"success": False, "error": "nothing to draw on: pick the scene job and press Show guide first"}
+    mid, lo, hi = _start_box(sc, ref)
+    c = np.array(center if center is not None else mid, dtype=np.float64)
     h = np.array(size, np.float64) if isinstance(size, (list, tuple)) else np.full(3, float(size))
     if not h.any():
         h = np.full(3, 0.15 * float(np.max(hi - lo)))
@@ -530,12 +711,19 @@ def add_focus_box(size=0.0, center=None):
             "next": f"select '{name}' and move/resize its crop box over the area to focus on"}
 
 
-def auto_focus_box(src, out="", by="auto", pad=0.25):
+def auto_focus_box(src, out="", by="auto", pad=0.25, job_dir=""):
     """Boxes around where the clip moves most (pipeline/motion_box.py on a moments folder): by "cameras" (where the
     real videos change in nearly every camera; best for side-by-side rigs), "splats" (splats that travel), or "auto".
     Each box is placed in the scene as 'Focus N' to check or adjust, and all are saved for train_4d(focus_boxes=...)."""
+    _py, _err = _python_or_error()
+    if _err:
+        return _err
+    if not Path(src).is_dir():
+        return {"success": False, "error": f"{src} not found: train the LichtFeld moments first (Stages = LichtFeld "
+                                           "moments only), or draw the box yourself with Add box"}
     s = settings()
     tmp = Path(s["runs"]) / "_motion_box.json"
+    tmp.unlink(missing_ok=True)
     r = subprocess.run([s["python"], "-I", str(Path(s["pipeline"]) / "motion_box.py"), str(src), str(tmp),
                         "--by", str(by), "--pad", str(float(pad))],
                        capture_output=True, text=True, timeout=600,
@@ -545,8 +733,10 @@ def auto_focus_box(src, out="", by="auto", pad=0.25):
     boxes = json.loads(tmp.read_text())["boxes"]
     sc = lf.get_scene()
     if _reference_node(sc) is None:
-        focus_scene(src)
-        return {"success": False, "error": "the clip is loading: press Auto box again in a moment"}
+        g = focus_guide(job_dir, "points") if job_dir else {"success": False}
+        if not g.get("success"):
+            focus_scene(src)
+            return {"success": False, "error": "the clip is loading: press Auto box again in a moment"}
     names = []
     for box in boxes:
         half = [float(box["axes"][i][i]) for i in range(3)]
@@ -561,6 +751,12 @@ def auto_focus_box(src, out="", by="auto", pad=0.25):
 def trim_base(job_dir, keep=200000):
     """Trim the scene's starting splat to its `keep` most visible splats (fewer splats = faster LichtFeld moments).
     The original stays as base/base_<count>.ply."""
+    _py, _err = _python_or_error()
+    if _err:
+        return {"success": False, "message": _err["error"], "error": _err["error"]}
+    if not (Path(job_dir) / "base" / "base.ply").exists():
+        msg = "no starting splat to trim yet (Set up scene makes base/base.ply)"
+        return {"success": False, "message": msg, "error": msg}
     s = settings()
     r = subprocess.run([s["python"], "-I", str(Path(s["pipeline"]) / "trim_base.py"), str(job_dir), "--keep",
                         str(int(keep))], capture_output=True, text=True, timeout=600,

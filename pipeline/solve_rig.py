@@ -25,8 +25,6 @@ __import__("sys").path.insert(0, __import__("os").path.dirname(__import__("os").
 import _paths  # noqa: E402,F401  (tool paths, vendored helpers on sys.path)
 from colmap_bin import read_images  # noqa: E402
 
-__import__("sys").path.insert(0, __import__("os").path.dirname(__import__("os").path.abspath(__file__)))
-import _paths  # noqa: E402,F401  (tool paths, vendored helpers on sys.path)
 COLMAP = _paths.COLMAP
 ap = argparse.ArgumentParser()
 ap.add_argument("dataset")
