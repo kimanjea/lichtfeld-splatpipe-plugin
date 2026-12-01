@@ -56,19 +56,39 @@ def save_settings(**kw):
     return settings()
 
 
+def _host_exe():
+    """The program this Python runs inside (LichtFeld-Studio.exe), asked from the OS: an embedded interpreter's
+    sys.executable is not guaranteed to be it. The moments stage runs this same build headless."""
+    import sys
+    try:
+        if os.name == "nt":
+            import ctypes
+            buf = ctypes.create_unicode_buffer(32768)
+            if ctypes.windll.kernel32.GetModuleFileNameW(None, buf, len(buf)):
+                return Path(buf.value)
+        else:
+            return Path(os.readlink("/proc/self/exe"))
+    except Exception:  # noqa: BLE001
+        pass
+    return Path(sys.executable)
+
+
 def _export_tool_env():
     """Tell the pipeline scripts (child processes) where their tools are: the running LichtFeld, its python modules,
     and ffmpeg / COLMAP from the settings (pipeline/_paths.py reads these)."""
     import sys
     import importlib.util
     s = settings()
-    exe = Path(sys.executable)
+    exe = _host_exe()
     if exe.name.lower().startswith("lichtfeld"):
         os.environ["SPLATPIPE_LICHTFELD"] = str(exe)
     dirs = []
     for mod in ("lichtfeld", "lichtfeld_sessions"):
-        spec = importlib.util.find_spec(mod)
-        if spec and spec.origin:
+        try:                                       # never let this stop the plugin from loading
+            spec = importlib.util.find_spec(mod)
+        except (ImportError, ValueError):
+            spec = None
+        if spec and spec.origin and Path(spec.origin).exists():
             d = Path(spec.origin).parent
             dirs.append(str(d.parent if mod == "lichtfeld_sessions" else d))
     if dirs:
@@ -100,7 +120,22 @@ def check_setup():
     ff = s["ffmpeg"] or shutil.which("ffmpeg") or ""
     cm = s["colmap"] or shutil.which("colmap") or ""
     return {"python": py or "(not set)", "python_ok": ok_py, "torch_gsplat_cuda": torch_ok,
-            "ffmpeg": ff or "(not found)", "colmap": cm or "(not found)", "runs": s["runs"]}
+            "ffmpeg": ff or "(not found)", "colmap": cm or "(not found)", "runs": s["runs"],
+            "lichtfeld": os.environ.get("SPLATPIPE_LICHTFELD") or "(not found: moments need LichtFeld-Studio)"}
+
+
+def _failure_reason(lines):
+    """The human-readable reason in a failed script's output: SplatPipe's own message (e.g. '[base] the LichtFeld window
+    has unsaved changes ...') rather than the Python traceback after it."""
+    lines = [str(x).strip() for x in lines if str(x).strip()]
+    tb = next((i for i, x in enumerate(lines) if x.startswith("Traceback")), len(lines))
+    for x in reversed(lines[:tb]):
+        if x.startswith("[") and not x.startswith("[live]"):
+            return x
+    for x in reversed(lines):
+        if not x.startswith(("File ", "Traceback", "^", "~")) and "Error" in x:
+            return x
+    return lines[-1] if lines else "no output"
 
 
 # recipes: the spacetime trainer's flags. v7 = the website recipe; v8 = v7 + motion-only warm-up + fast-frame top-up
@@ -215,7 +250,7 @@ class Job:
                 rc = self.proc.wait()
                 if rc != 0:
                     self.state = "stopped" if self.cancel else "failed"
-                    self.detail = f"{name} exited with code {rc}: " + (self.lines[-1] if self.lines else "")
+                    self.detail = f"{name} failed: {_failure_reason(self.lines)}" if not self.cancel else "stopped"
                     break
                 self.progress = 1.0
             else:
@@ -363,7 +398,7 @@ def train_4d(job_dir, name="", seconds=3.0, recipe_name="v8lean", stages="both",
     if stages in ("both", "spacetime"):
         plan.append(("spacetime training", [py, pipe / "spacetime_scratch.py", moments, out, "--iters", steps,
                                             "--init-warm", moments, *flags, "--label", f"SplatPipe spacetime 4D: {name}"]))
-        if scene:
+        if scene and (pipe / "score4d.py").exists():   # the N3DV scorer is a dev tool, not shipped with the plugin
             plan.append(("score (cam00)", [py, pipe / "score4d.py", out]))
     job = Job(f"4DGS {name} ({recipe_name}, {float(seconds):g} s)", plan, runs / f"{name}_job.log",
               env={"SCENE": scene} if scene else None)

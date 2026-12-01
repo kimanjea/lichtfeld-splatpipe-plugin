@@ -8,6 +8,120 @@ STAGES = ["both", "moments", "spacetime"]
 FIND_BY = ["auto", "cameras", "splats"]
 
 
+# hover help for every control, by label (the part before "##")
+TIPS = {
+    "Settings (tools)": "Where SplatPipe finds its tools. Check setup tells you what's missing.",
+    "Python": "A python.exe that has torch, gsplat and CUDA. Installed from the store, this is the plugin's own "
+              ".venv; set it only if you use another environment.",
+    "Runs folder": "Where every scene and training run is written. Use a fast local drive: a 10-second clip writes "
+                   "tens of GB.",
+    "ffmpeg": "ffmpeg.exe used to read the videos. Empty = the ffmpeg on your PATH.",
+    "COLMAP": "colmap.exe used to solve where the cameras are. Empty = the colmap on your PATH. A CUDA build is "
+              "much faster.",
+    "Save settings": "Save the four tool settings above (kept in the plugin's settings.json).",
+    "Check setup": "Test the Python (torch + gsplat + CUDA), ffmpeg, COLMAP and the runs folder, and show the result.",
+    "1. Scene setup (from camera videos)": "Step 1: turn camera videos into a scene SplatPipe can train: frames, a "
+                                           "camera solve and a starting splat.",
+    "Camera videos": "A folder with one video per camera, all filming the same moment (1-30 cameras). Only the "
+                     "cameras go in this folder.",
+    "Walkaround video": "Optional: a slow walk around the still scene with one camera (nothing moving). Gives the "
+                        "background many more angles. Needed for 1-5 cameras. Keep it outside the camera folder.",
+    "Scene name": "Name of the scene folder in the runs folder. Empty = <camera folder>_scene.",
+    "Clip length (s)": "How many seconds of the videos to use. Start with 3 s to test, then 10 s.",
+    "Start at (s)": "Where in the videos the clip starts, in seconds.",
+    "Held-out camera": "Optional: one camera file (e.g. cam00.mp4) kept out of training, to check quality on a view "
+                       "the trainer never saw.",
+    "Sync": "How the cameras are lined up in time. auto tries timestamps, then the soundtrack, then motion. "
+            "none = they already start on the same frame.",
+    "Starting splat steps": "Training steps for the starting splat (the still scene) in this window. 2,000-7,000.",
+    "Set up scene": "Run step 1. Needs an empty LichtFeld window (File > New first if something is loaded). Takes a "
+                    "few minutes; the starting splat trains live here.",
+    "Scene job": "The scene folder from step 1 (it has rig.json). Filled in for you after Set up scene.",
+    "Run name": "Name for this training run. Empty = <scene>_<recipe>. Use a new name to keep earlier runs.",
+    "Moments folder": "Where the LichtFeld moments go (or come from when Stages = 4D only). Empty = <run name>_moments.",
+    "Seconds": "Clip length to train; same as the scene's clip length.",
+    "Recipe": "Trainer settings. v8 lean is the fast default.",
+    "Stages": "both = LichtFeld moments then 4D. Moments only, then 4D only, lets you set the focus box in between.",
+    "Speed": "Settings that decide how long training takes.",
+    "4D steps": "Steps of the 4D (spacetime) training. 7,000 is a good default; 0 = the recipe's own.",
+    "Steps per moment": "LichtFeld training steps for every moment (frame) of the clip. Fewer = faster moments. 300.",
+    "Base splats": "Size of the starting splat. Every moment trains all of these splats, so fewer = faster moments. "
+                   "200,000 works well.",
+    "Trim base to": "Shrink the scene's starting splat to Base splats now, keeping the most visible ones. The "
+                    "original is kept next to it.",
+    "Focus box": "A box around what moves (the actor, what they hold, a pet): spare splats and focus steps go there.",
+    "Train with focus boxes": "Use the saved focus boxes in the 4D training.",
+    "Find the box by": "cameras: where the real videos change in nearly every camera (best for fixed cameras). "
+                       "splats: splats that travel in the LichtFeld moments. auto picks for you.",
+    "Box margin": "Extra room around the found motion, as a share of the box size, so arms and hands stay inside.",
+    "Auto box: where it moves most": "Find the box from the trained LichtFeld moments and place it in the scene "
+                                     "(orange) so you can check or adjust it.",
+    "Show a moment": "Show one moment of the clip here, to draw or adjust boxes on.",
+    "Add box": "Add a box (orange corners + crop box). Select 'Focus N' and move/resize its crop box over the subject.",
+    "Save boxes": "Save every 'Focus N' box for training.",
+    "Motion only inside the box": "Only splats inside the box get moving copies, so the subject gets many more of "
+                                  "them for the same splat count.",
+    "Moving if it travels (share of scene)": "Without box-only motion: how far a splat must travel (share of the "
+                                             "scene) to count as moving.",
+    "Copy overlap": "How long each moving copy stays visible, as a share of the gap to the next one. 0.6 keeps fast "
+                    "arms from turning see-through between copies.",
+    "Keep the subject solid (no opacity penalty in the box)": "Inside the box, splats aren't pushed toward "
+                                                              "transparency, so the subject stays solid.",
+    "Box preference": "Freed splats land in the box this many times as often as elsewhere. 2 is a good balance; "
+                      "higher piles splats up and slows training.",
+    "Focus share": "Share of training steps that draw only the box instead of the whole picture.",
+    "Focus from step 1 (also the half-size first part)": "Focus steps from the first step, not only in the "
+                                                         "full-size second half.",
+    "Train 4DGS": "Start training with everything above. Watch it in External training.",
+    "Clear finished": "Remove finished and failed jobs from this list (their logs stay on disk).",
+    "Stop": "Stop this job.",
+    "Watch": "Show this job's live training in External training.",
+    "Play result": "Load the finished 4D splat into the sequencer: orbit, zoom and scrub.",
+    "Browse": "Pick it with a file browser.",
+    "Clear": "Remove the walkaround video.",
+    "OK": "Hide this message. The failed job and its log stay in the Jobs list.",
+}
+
+
+class _Tipped:
+    """Wraps the panel's ui: after every control, its hover help from TIPS."""
+    WIDGETS = {"button", "button_styled", "checkbox", "combo", "input_int", "input_float", "slider_float",
+               "input_text_with_hint", "collapsing_header"}
+
+    def __init__(self, ui):
+        self._ui = ui
+
+    def __getattr__(self, name):
+        fn = getattr(self._ui, name)
+        if name == "row":
+            return lambda *a, **k: _TippedRow(fn(*a, **k))
+        if name not in self.WIDGETS:
+            return fn
+
+        def call(*a, **k):
+            out = fn(*a, **k)
+            label = str(a[0]).split("##")[0] if a else ""
+            tip = TIPS.get(label) or next((v for key, v in TIPS.items() if label.startswith(key)), None)
+            if tip and self._ui.is_item_hovered():
+                self._ui.set_tooltip(tip)
+            return out
+        return call
+
+
+class _TippedRow:
+    """`with ui.row() as row:` keeps working, and the row's buttons get their hover help too."""
+
+    def __init__(self, cm):
+        self._cm = cm
+
+    def __enter__(self):
+        return _Tipped(self._cm.__enter__())
+
+    def __exit__(self, *exc):
+        return self._cm.__exit__(*exc)
+
+
+
 def _tip(ui, text):
     if ui.is_item_hovered():
         ui.set_tooltip(text)
@@ -81,6 +195,12 @@ class SplatPipePanel(lf.ui.Panel):
 
     # ------------------------------------------------------------------ draw
     def draw(self, ui):
+        ui = _Tipped(ui)
+        failed = [j for j in core.JOBS if j.state == "failed"]
+        if failed and getattr(self, "_seen_fail", None) != failed[-1].id:
+            ui.text_wrapped(f"FAILED: {failed[-1].title}: {failed[-1].detail}")
+            if ui.button("OK##failseen"):
+                self._seen_fail = failed[-1].id
         ui.heading("SplatPipe 4DGS")
         ui.text_disabled("LichtFeld moments, then the SplatPipe 4D (spacetime) trainer. Both show live in External "
                          "training.")
@@ -114,6 +234,13 @@ class SplatPipePanel(lf.ui.Panel):
             _, self.sync = ui.combo("Sync", self.sync, ["auto (timestamps, then audio, then motion)", "timestamps",
                                                         "audio", "motion", "none (already in sync)"])
             _, self.base_steps = ui.input_int("Starting splat steps", self.base_steps, 1000, 5000)
+            try:
+                busy = lf.get_scene().node_count() > 0
+            except Exception:  # noqa: BLE001
+                busy = False
+            if busy:
+                ui.text_wrapped("Note: the LichtFeld window has something loaded. The starting splat needs an empty "
+                                "window: use File > New (save first if you need it), then Set up scene.")
             if ui.button_styled("Set up scene", "primary", (-1, 0)):
                 out = str(core.Path(core.settings()["runs"]) / self.scene_name) if self.scene_name else ""
                 r = core.prepare_4d(self.videos, out, self.walk, self.prep_seconds, 30.0, self.prep_start, 1280,
@@ -159,6 +286,7 @@ class SplatPipePanel(lf.ui.Panel):
                 ui.text_disabled(f"Python: {c['python']} ({'ok' if c['python_ok'] else 'missing'}), torch + gsplat + "
                                  f"CUDA: {'ok' if c['torch_gsplat_cuda'] else 'NOT ready'}")
                 ui.text_disabled(f"ffmpeg: {c['ffmpeg']} | COLMAP: {c['colmap']} | runs: {c['runs']}")
+                ui.text_disabled(f"LichtFeld (for the moments): {c.get('lichtfeld', '?')}")
 
         if ui.collapsing_header("Speed", default_open=True):
             _, self.steps = ui.input_int("4D steps", self.steps, 500, 5000)
@@ -247,7 +375,10 @@ class SplatPipePanel(lf.ui.Panel):
             ui.label(f"{i['title']}  [{i['state']}]  {i['minutes']} min")
             ui.progress_bar(i["progress"], f"{i['stage']} {int(i['progress'] * 100)}%")
             if i["detail"]:
-                ui.text_disabled(i["detail"][-110:])
+                if i["state"] == "failed":
+                    ui.text_wrapped(i["detail"][-400:])
+                else:
+                    ui.text_disabled(i["detail"][-110:])
             with ui.row() as row:
                 if i["state"] == "running" and row.button(f"Stop##{i['id']}"):
                     j.stop()

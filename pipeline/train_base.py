@@ -25,6 +25,9 @@ job = Path(a.job)
 rig = json.loads((job / "rig.json").read_text())
 solve, rig_model = Path(rig["solve_images"]), Path(rig["model"])
 total = sum(1 for _ in solve.rglob("*.jpg"))
+# only pictures COLMAP placed can load (images.bin starts with their count); unplaced walkaround frames are fine
+with open(rig_model / "images.bin", "rb") as _f:
+    placed = int.from_bytes(_f.read(8), "little")
 T0 = time.time()
 
 
@@ -52,11 +55,13 @@ for attempt in range(30):
         time.sleep(10)
 m.tool("runtime_job_wait", job_id="import.dataset", until="inactive", timeout_ms=600000)
 loaded = len(m.tool("camera_list")["cameras"])
-if loaded != total:
+if loaded < placed:
     m.tool("editor_run", code="import lichtfeld as lf\nlf.new_project(discard_changes=True)\nprint('ok')",
            wait_for_completion=True, timeout_ms=60000)
-    raise SystemExit(f"[base] LichtFeld loaded {loaded} of {total} cameras (see its log: invalid pose / focal?); stopped")
-say(f"LichtFeld loaded all {loaded} cameras")
+    raise SystemExit(f"[base] LichtFeld loaded {loaded} of the {placed} placed cameras (see its log: invalid pose / "
+                     f"focal?); stopped")
+say(f"LichtFeld loaded {loaded} cameras ({total - placed} unplaced pictures of {total} left out)" if placed < total
+    else f"LichtFeld loaded all {loaded} cameras")
 m.tool("editor_run", code=f"import lichtfeld as lf\nlf.optimization_params().set_scaled_iterations({a.steps})\nprint('ok')",
        wait_for_completion=True, timeout_ms=60000)
 m.tool("training_params_set", values={"max_cap": a.max_splats})
