@@ -1,7 +1,10 @@
 """SplatPipe panel: start 4DGS training with every setting as a control, follow every job, watch it live."""
+import os
+import time
+
 import lichtfeld as lf
 
-from . import core
+from . import bridge, core
 
 RECIPES = ["v8lean", "v8fast", "v8", "v7"]
 STAGES = ["both", "moments", "spacetime"]
@@ -88,7 +91,50 @@ TIPS = {
     "Browse": "Pick it with a file browser.",
     "Clear": "Remove the walkaround video.",
     "OK": "Hide this message. The failed job and its log stay in the Jobs list.",
+    # 3D route: a video solved in the SplatPipe app, trained here
+    "3D: train a scene solved in the SplatPipe app": "One video to one splat. The SplatPipe app pulls sharp frames "
+        "and solves the cameras; this window trains, edits and renders. The SplatPipe app shows the same training "
+        "live, and the finished splat goes back to it.",
+    "Solved scene": "Scenes the SplatPipe app has solved (frames + camera positions), newest first. The numbers are "
+                    "pictures placed by the camera solve / sharp frames taken.",
+    "Refresh": "Look for newly solved scenes in the SplatPipe results folder.",
+    "Other folder": "Pick any COLMAP dataset folder (it holds images/ and sparse/0/) instead of a SplatPipe scene.",
+    "Use the list": "Go back to the scenes the SplatPipe app solved.",
+    "Training steps": "How long LichtFeld trains. 30,000 is LichtFeld's standard and gives a sharp splat; 7,000 is a "
+                      "quick preview; 100,000 for a large room. The refine schedule scales with it.",
+    "Snapshots at": "Steps at which the splat is also saved, e.g. 10000,20000. auto = at 1/4, 1/2 and 3/4 of the "
+                    "steps. none = only the finished splat.",
+    "Hold out pictures for scoring": "Keep some pictures out of training and score the splat against them (PSNR). "
+                                     "Turn off for a final build so every picture is used.",
+    "Open in LichtFeld": "Load the scene into this window and stop there: check or change the Training tab, then "
+                         "press Start Training. The SplatPipe app follows it from the moment you start.",
+    "Train 3DGS": "Load the scene into this window and start training right away with the settings above. Pause or "
+                  "stop it in the Training tab; whatever it has reached is saved and sent back to SplatPipe.",
+    "Save snapshot now": "Save the splat as it is right now into the scene's lichtfeld/snapshots folder, without "
+                         "stopping training.",
+    "Render pan": "Make a pan video of the finished splat, starting from the current view: frame a good view "
+                  "first. The video is written next to the splat.",
+    "Show files": "Open the folder with the finished splat, snapshots, previews and the training log.",
+    "Open video": "Play the finished pan video.",
+    "SplatPipe results": "The SplatPipe app's results folder (ComfyUI/output/splatpipe). Empty = found "
+                         "automatically.",
 }
+
+_STATE_WORDS = {"queued": "Waiting for the GPU", "opening": "Opening", "waiting": "Open: press Start Training",
+                "training": "Training", "paused": "Paused", "saving": "Saving", "done": "Done",
+                "stopped": "Stopped", "failed": "Failed", "interrupted": "Interrupted"}
+
+
+def _open_path(p):
+    try:
+        if os.name == "nt":
+            os.startfile(str(p))                      # noqa: S606  (the user's own file, opened on request)
+        else:
+            import subprocess
+            subprocess.Popen(["open" if os.uname().sysname == "Darwin" else "xdg-open", str(p)])
+        return {"success": True}
+    except OSError as e:
+        return {"success": False, "error": f"could not open {p}: {e}"}
 
 
 class _Tipped:
@@ -179,6 +225,10 @@ class SplatPipePanel(lf.ui.Panel):
         self.setup = None
         self.guide = 0                 # focus-box guide: auto / points / base / moment
         self.err = False
+        # 3D route (SplatPipe app -> this window)
+        self.scenes, self._scenes_at, self.scene_idx, self.custom_ds = [], 0.0, 0, ""
+        self.steps3d, self.snaps3d, self.holdout = 30000, "auto", True
+        self.set_results = st.get("splatpipe_results", "")
         self._set_open = {}            # section label -> open/closed on the next frame
         self._hdr = {}                 # section label -> (id generation, forced state)
 
@@ -237,6 +287,95 @@ class SplatPipePanel(lf.ui.Panel):
             f += ["--move-min", f"{self.move_min:g}", "--warm-life", f"{self.warm_life:g}"]
         return " ".join(f)
 
+    # ------------------------------------------------------------------ 3D route
+    def _dataset(self):
+        if self.custom_ds:
+            return self.custom_ds
+        if self.scenes:
+            return self.scenes[min(self.scene_idx, len(self.scenes) - 1)]["dataset"]
+        return ""
+
+    def _draw_3d(self, ui):
+        if not self._header(ui, "3D: train a scene solved in the SplatPipe app", True):
+            return
+        ui.text_disabled("The SplatPipe app pulls sharp frames from your video and solves the cameras. Train the "
+                         "scene here: the SplatPipe app shows the same training live, and the finished splat goes "
+                         "back to it.")
+        if time.time() - self._scenes_at > 5:
+            try:
+                self.scenes = bridge.solved_scenes()
+            except Exception as e:  # noqa: BLE001
+                self.scenes, self.msg = [], f"Error: could not read the SplatPipe results: {e}"
+            self._scenes_at = time.time()
+        if self.custom_ds:
+            ui.text_wrapped(f"Dataset: {self.custom_ds}")
+            if ui.button("Use the list##3d"):
+                self.custom_ds = ""
+        elif self.scenes:
+            def label(sc):
+                placed = f"{sc['placed']}/{sc['frames']} placed" if sc.get("placed") is not None else "solved"
+                st = sc.get("status") or {}
+                state = f", {_STATE_WORDS.get(st.get('state'), st.get('state'))}" if st else ""
+                return f"{sc['name']} ({placed}{state})"
+            self.scene_idx = min(self.scene_idx, len(self.scenes) - 1)
+            _, self.scene_idx = ui.combo("Solved scene", self.scene_idx, [label(sc) for sc in self.scenes])
+        else:
+            where = bridge.results_dir()
+            ui.text_wrapped("No solved scenes yet" + (f" in {where}" if where else " (SplatPipe results folder not "
+                            "found: set it under Settings (tools))") + ". In the SplatPipe app, run the workflow "
+                            "SplatPipe 3D -> LichtFeld, or pick a COLMAP dataset with Other folder.")
+        with ui.row() as row:
+            if row.button("Refresh##3d"):
+                self._scenes_at = 0.0
+            if row.button("Other folder##3d"):
+                p = lf.ui.open_folder_dialog("COLMAP dataset (images + sparse/0)", self._dataset())
+                if p:
+                    self.custom_ds = p
+
+        ds = self._dataset()
+        st = bridge.link_status(ds) if ds else None
+        live = bool(st) and st.get("state") in bridge.LIVE
+        _, self.steps3d = ui.input_int("Training steps", self.steps3d, 1000, 10000)
+        _, self.snaps3d = ui.input_text_with_hint("Snapshots at", "auto, none, or e.g. 10000,20000", self.snaps3d)
+        _, self.holdout = ui.checkbox("Hold out pictures for scoring", self.holdout)
+        if ds and not live:
+            if ui.button_styled("Train 3DGS##3d", "primary", (-1, 0)):
+                self._act(bridge.train_3d, ds, True, int(self.steps3d), self.snaps3d, self.holdout,
+                          ok=lambda r: "training starts in this window; the SplatPipe app shows it live too")
+            if ui.button("Open in LichtFeld##3d", (-1, 0)):
+                self._act(bridge.train_3d, ds, False, int(self.steps3d), self.snaps3d, self.holdout,
+                          ok=lambda r: "opening the scene: check the Training tab, then press Start Training")
+        if st:
+            word = _STATE_WORDS.get(st.get("state"), st.get("state", ""))
+            step, mx = int(st.get("step") or 0), int(st.get("max_steps") or 0)
+            line = word
+            if st.get("state") in ("training", "paused", "saving", "done") and mx:
+                line += f": step {step:,} of {mx:,}"
+            if st.get("splats"):
+                line += f", {int(st['splats']):,} splats"
+            if st.get("state") == "training" and st.get("eta_min") is not None:
+                line += f", about {st['eta_min']:g} min left"
+            ui.label(line)
+            if live and mx:
+                ui.progress_bar(min(1.0, step / mx), f"{int(100 * step / mx)}%")
+            if st.get("message"):
+                if st.get("state") in ("failed", "interrupted"):
+                    ui.text_wrapped(st["message"])
+                else:
+                    ui.text_disabled(st["message"])
+            with ui.row() as row:
+                if st.get("state") in ("training", "paused") and row.button("Save snapshot now##3d"):
+                    self._act(bridge.snapshot_now, ds, ok=lambda r: r["message"])
+                if st.get("state") == "done" and row.button("Render pan##3d"):
+                    self._act(bridge.render_pan, str(bridge.link_dir(ds)),
+                              ok=lambda r: f"pan video started from this view: {r['video']}")
+                if row.button("Show files##3d"):
+                    self._act(_open_path, bridge.link_dir(ds))
+            if st.get("state") == "waiting":
+                ui.text_wrapped("Next: the Training tab > Start Training.")
+            if live:
+                lf.ui.request_redraw(1.0)
+
     # ------------------------------------------------------------------ draw
     def draw(self, ui):
         try:
@@ -254,7 +393,10 @@ class SplatPipePanel(lf.ui.Panel):
             ui.text_wrapped(f"FAILED: {failed[-1].title}: {failed[-1].detail}")
             if ui.button("OK##failseen"):
                 self._seen_fail = failed[-1].id
-        ui.heading("SplatPipe 4DGS")
+        ui.heading("SplatPipe")
+        self._draw_3d(ui)
+        ui.separator()
+        ui.heading("4DGS: moving splats from 1-30 cameras")
         ui.text_disabled("LichtFeld moments, then the SplatPipe 4D (spacetime) trainer. Both show live in External "
                          "training.")
         if self._header(ui, "1. Scene setup (from camera videos)", not self.job_dir):
@@ -327,10 +469,14 @@ class SplatPipePanel(lf.ui.Panel):
                                                        self.set_runs)
             _, self.set_ffmpeg = ui.input_text_with_hint("ffmpeg", "empty = ffmpeg on PATH", self.set_ffmpeg)
             _, self.set_colmap = ui.input_text_with_hint("COLMAP", "empty = colmap on PATH", self.set_colmap)
+            _, self.set_results = ui.input_text_with_hint("SplatPipe results", "empty = found automatically: "
+                                                          f"{bridge.results_dir() or 'not found'}", self.set_results)
             with ui.row() as row:
                 if row.button("Save settings"):
                     core.save_settings(python=self.set_python, runs=self.set_runs, ffmpeg=self.set_ffmpeg,
-                                       colmap=self.set_colmap)
+                                       colmap=self.set_colmap, splatpipe_results=self.set_results)
+                    bridge.write_beacon()
+                    self._scenes_at = 0.0
                     self.msg = "settings saved"
                 if row.button("Check setup"):
                     self.setup = core.check_setup()
@@ -446,7 +592,15 @@ class SplatPipePanel(lf.ui.Panel):
                     run = i["title"].split("4DGS ", 1)[1].split(" (", 1)[0]
                     self._act(core.load_sequence, str(core.Path(core.settings()["runs"]) / run),
                               ok=f"playing {run} in the sequencer: orbit, zoom, scrub")
-                if row.button(f"Watch##{i['id']}"):
+                kind = getattr(j, "kind", "")
+                if i["state"] == "done" and ("4DGS" in i["title"] or kind == "3dgs") \
+                        and row.button(f"Render pan##{i['id']}"):
+                    src = j.link if kind == "3dgs" else \
+                        str(core.Path(core.settings()["runs"]) / i["title"].split("4DGS ", 1)[1].split(" (", 1)[0])
+                    self._act(bridge.render_pan, src, ok=lambda r: f"pan video started from this view: {r['video']}")
+                if i["state"] == "done" and getattr(j, "output", "") and row.button(f"Open video##{i['id']}"):
+                    self._act(_open_path, j.output)
+                if kind != "3dgs" and not getattr(j, "output", "") and row.button(f"Watch##{i['id']}"):
                     label = "spacetime 4D" if "spacetime" in i["stage"] else "4D moments"
                     self._act(core.watch, label, ok=lambda r: f"External training: connecting to {r.get('label') or label}")
         if any(j.state == "running" for j in core.JOBS):

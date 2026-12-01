@@ -2,10 +2,12 @@
 the same eased orbit, dolly and speed ramps as lfs_sequence_video.py. For clips too heavy for LichtFeld's sequence
 player on an 8 GB card (it keeps ~32 frames on the GPU).
 
-usage (SplatPipe's Python): python pan_render.py <out.mp4> <frames folder> --eye x,y,z --target x,y,z --up x,y,z
-         [--world] [--label "..."] [--fov 34] [--size 1920x1080] [--fps 30] [--clip-fps 30]
-         [--ramp "0:1,1:0.25,1.75:2"] [--yaw "0,-25,-10"] [--dolly "1,0.85,0.75"]
-Camera values are in LichtFeld's viewer space (Y and Z flipped) unless --world.
+usage (SplatPipe's Python): python pan_render.py <out.mp4> <frames folder | one .ply> --eye x,y,z --target x,y,z
+         --up x,y,z [--world] [--label "..."] [--fov 34] [--size 1920x1080] [--fps 30] [--clip-fps 30]
+         [--ramp "0:1,1:0.25,1.75:2"] [--yaw "0,-25,-10"] [--dolly "1,0.85,0.75"] [--seconds 8]
+       or --from-view instead of --eye/--target/--up: start from the LichtFeld window's current view (its MCP server).
+Camera values are in LichtFeld's viewer space (Y and Z flipped) unless --world. A still splat (one .ply) needs
+--seconds (default 8 for one frame); a clip plays its frames once unless --loops or --seconds say otherwise.
 """
 import argparse
 import math
@@ -26,9 +28,11 @@ FF = _paths.FFMPEG
 ap = argparse.ArgumentParser()
 ap.add_argument("out")
 ap.add_argument("frames")
-ap.add_argument("--eye", required=True)
-ap.add_argument("--target", required=True)
-ap.add_argument("--up", required=True)
+ap.add_argument("--eye")
+ap.add_argument("--target")
+ap.add_argument("--up")
+ap.add_argument("--from-view", action="store_true", help="start from LichtFeld's current viewport camera")
+ap.add_argument("--seconds", type=float, default=0, help="video length; a still splat defaults to 8")
 ap.add_argument("--world", action="store_true")
 ap.add_argument("--label", default="")
 ap.add_argument("--fov", type=float, default=34)
@@ -41,6 +45,15 @@ ap.add_argument("--dolly", default="1,0.85,0.75")
 ap.add_argument("--loops", type=int, default=1, help="play the clip this many times during the pan (ramp times span all)")
 a = ap.parse_args()
 vec = lambda s: np.array([float(x) for x in s.split(",")])  # noqa: E731
+if a.from_view:
+    import lfs_mcp
+    lfs_mcp.init()
+    cam = lfs_mcp.tool("camera_get")["camera"]
+    a.eye, a.target, a.up = (",".join(f"{v:.6f}" for v in cam[k]) for k in ("eye", "target", "up"))
+    a.fov, a.world = float(cam.get("fov_degrees") or a.fov), False
+    print(f"[pan] starting from the LichtFeld view: eye {a.eye}, looking at {a.target}", flush=True)
+if not (a.eye and a.target and a.up):
+    sys.exit("[pan] give --eye, --target and --up, or --from-view")
 F = np.eye(3) if a.world else np.diag([1.0, -1.0, -1.0])
 E0, TG, UP = F @ vec(a.eye), F @ vec(a.target), F @ vec(a.up)
 UP /= np.linalg.norm(UP)
@@ -102,7 +115,12 @@ def splat(ply):
 
 
 rasterization = load_gsplat()
-frames = sorted(Path(a.frames).glob("*.ply"))
+src = Path(a.frames)
+frames = [src] if src.is_file() else sorted(src.glob("*.ply"))
+if not frames:
+    sys.exit(f"[pan] no .ply in {src}")
+if a.seconds or len(frames) == 1:
+    a.loops = max(1, round((a.seconds or 8.0) * a.clip_fps / len(frames)))
 times = clip_times(len(frames) * a.loops)
 tmp = Path(a.out).with_suffix("")
 tmp.mkdir(parents=True, exist_ok=True)

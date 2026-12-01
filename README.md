@@ -1,8 +1,38 @@
-# SplatPipe 4DGS for LichtFeld Studio
+# SplatPipe for LichtFeld Studio
 
-Train moving (4D) Gaussian splats from 1 to 30 synced cameras inside LichtFeld Studio, and watch every stage live.
+Two routes, both shown live:
 
-## What it does
+- **3D, one video**: the SplatPipe app (ComfyUI) pulls sharp frames and solves the cameras; LichtFeld trains, edits
+  and renders. The SplatPipe app follows the training live, and the finished splat goes back to it.
+- **4D, 1 to 30 synced cameras**: moving Gaussian splats trained inside LichtFeld Studio.
+
+## 3D: one video, solved in the SplatPipe app, trained here
+
+SplatPipe does only what needs SplatPipe: sharp frames and the camera solve. Everything after that happens in
+LichtFeld.
+
+1. In the SplatPipe app, run the workflow **SplatPipe LichtFeld 3D** on your video. It stops after the camera solve
+   and sends the scene here: LichtFeld starts if it isn't running, opens the scene and trains it.
+2. Or pick it here: **SplatPipe** tab > **3D: train a scene solved in the SplatPipe app** > **Solved scene** >
+   **Train 3DGS** (starts now) or **Open in LichtFeld** (you press **Start Training** in the Training tab).
+3. Watch it in the viewport. The SplatPipe app's Home shows the same training live (the viewport picture, step,
+   splats, time left), with **Pause**, **Stop & Save**, **Save Snapshot** and **Watch Live**.
+4. When it finishes, the splat goes back into the SplatPipe job: `<job>/lichtfeld/<job>_lichtfeld.ply`, a web file
+   `<job>/<job>.sog`, and the job's `latest.json`, so **Review** in the SplatPipe app opens it.
+5. Edit it here as usual, and press **Render pan** for a pan video that starts from the current view.
+
+| Control | What it does |
+|---|---|
+| **Training steps** | 30,000 is LichtFeld's standard; 7,000 a quick preview; 100,000 a large room |
+| **Snapshots at** | `auto` saves the splat at 1/4, 1/2 and 3/4 of the steps; `none`; or a list like `10000,20000` |
+| **Hold out pictures for scoring** | scores the splat (PSNR) on pictures it never trained on; off for a final build |
+| **Save snapshot now** | saves the splat as it is, without stopping |
+| **Render pan** | pan video of the finished splat, from the current view |
+
+Stopping training early (Training tab > Stop, or **Stop & Save** in the SplatPipe app) still saves what it reached
+and sends it back.
+
+## 4D: what it does
 
 1. **Scene setup**: turns a folder of camera videos into a trainable scene.
    - Syncs the cameras by timestamps, audio (GCC-PHAT) or motion.
@@ -137,6 +167,23 @@ All of these are inside the runs folder:
 | `<run>/sequence/frame_*.ply` | the 4D result, one PLY per frame |
 | `<run>/spacetime.pt` | the 4D model (for web export) |
 | `<scene>_prepare.log`, `<run>_job.log` | full logs of each job |
+| `<run>/<run>_pan.mp4` | a pan video (**Render pan**) |
+
+3D jobs live in the SplatPipe app's results folder (`ComfyUI/output/splatpipe/<job>/`):
+
+| Path | What it is |
+|---|---|
+| `dataset/` | the sharp frames and camera solve LichtFeld trains on (`images/`, `sparse/0/`) |
+| `lichtfeld/status.json`, `lichtfeld/preview.png` | the live status and viewport picture the SplatPipe app shows |
+| `lichtfeld/snapshots/` | the splat at the snapshot steps |
+| `lichtfeld/<job>_lichtfeld.ply`, `<job>.sog` | the finished splat and its web file |
+| `lichtfeld/train/` | LichtFeld's own training output (checkpoints, `metrics.csv`) |
+| `lichtfeld/link.log` | the full log of the training job |
+
+The plugin finds this folder by itself (the SplatPipe nodes report it in `%LOCALAPPDATA%\SplatPipe\comfyui.json`);
+set **Settings (tools) > SplatPipe results** only if it doesn't. In return the plugin writes
+`%LOCALAPPDATA%\SplatPipe\lichtfeld.json` (this LichtFeld's program and MCP address), so the SplatPipe app can start
+LichtFeld and reach it on any port.
 
 ## When something fails
 
@@ -184,6 +231,11 @@ rejected, not ignored.
 | `check_setup` | none |
 | `run_script` | `script`, `args?`, `title?`, `watch_label?` |
 | `open_dataset` | `path`, `output?` |
+| `solved_scenes` | none |
+| `train_3d` | `dataset`, `start?` (default true), `steps?`, `snapshots?`, `hold_out?`, `strategy?` |
+| `link_status` | `dataset` |
+| `snapshot_3d` | `dataset` |
+| `render_pan` | `source` (a `.ply`, a SplatPipe job, or a 4D run), `seconds?`, `label?` |
 
 The pipeline scripts read their tools from environment variables that the plugin sets for them:
 `SPLATPIPE_FFMPEG`, `SPLATPIPE_COLMAP`, `SPLATPIPE_LICHTFELD`, `SPLATPIPE_LFS_PYTHON` and `SPLATPIPE_MCP_URL` (this

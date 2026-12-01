@@ -32,6 +32,7 @@ DEFAULTS = {
     "runs": str(Path.home() / "SplatPipe" / "runs"),          # where training writes (use a fast drive)
     "ffmpeg": "",                                             # empty: ffmpeg on PATH
     "colmap": "",                                             # empty: colmap on PATH (a CUDA build is fastest)
+    "splatpipe_results": "",                                  # empty: found from the SplatPipe app / nodes
 }
 
 
@@ -168,7 +169,9 @@ def recipe(name, seconds, iters=0):
 PROGRESS = [(re.compile(r"\[4d\] moment (\d+)/(\d+)"), "LichtFeld moments"),
             (re.compile(r"\[sts\] step (\d+)/(\d+)"), "spacetime training"),
             (re.compile(r"\[base\] step (\d+)/(\d+)"), "starting splat"),
-            (re.compile(r"\[frames\] (\d+) pairs"), "frames")]
+            (re.compile(r"\[frames\] (\d+) pairs"), "frames"),
+            (re.compile(r"\[3dgs\] step (\d+)/(\d+)"), "LichtFeld 3DGS"),
+            (re.compile(r"\[pan\] frame (\d+)/(\d+)"), "pan video")]
 
 
 # Jobs and the GPU lock live outside this module, so a plugin hot reload (LichtFeld reloads it when its files change)

@@ -19,11 +19,18 @@ Panel: SplatPipe (main panel tab). MCP: every action is a plugin capability, cal
   splatpipe.export_web     {run, scene_from, out_dir, name, sh?}   F4ST web clip
   splatpipe.run_script     {script, args?, title?, watch_label?}   any pipeline script as a job
   splatpipe.open_dataset   {path, output?}       3DGS: open a posed dataset for native (watchable) training
+
+  3D route (video solved in the SplatPipe app, trained here; progress mirrored to <job>/lichtfeld for the app):
+  splatpipe.solved_scenes  {}                    SplatPipe jobs with a finished camera solve, newest first
+  splatpipe.train_3d       {dataset, start?, steps?, snapshots?: auto|none|"10000,20000", hold_out?, strategy?}
+  splatpipe.link_status    {dataset}             the live status the SplatPipe app shows
+  splatpipe.snapshot_3d    {dataset}             save the training splat as it is now
+  splatpipe.render_pan     {source, seconds?, label?}   pan video of a splat / SplatPipe job / 4D run, from this view
 """
 import lichtfeld as lf
 from lfs_plugins.capabilities import CapabilityRegistry, CapabilitySchema
 
-from . import core
+from . import bridge, core
 from .panel import SplatPipePanel
 
 _NAME = "splatpipe"
@@ -112,6 +119,23 @@ def on_load():
                                                                   "watch_label": S}, ["script"])
     _cap("open_dataset", lambda a: core.open_dataset(a["path"], a.get("output", "")),
          "3DGS: open a posed dataset in LichtFeld for native training", {"path": S, "output": S}, ["path"])
+    _cap("solved_scenes", lambda a: {"success": True, "results": str(bridge.results_dir() or ""),
+                                     "scenes": bridge.solved_scenes()},
+         "SplatPipe app jobs whose camera solve is done (ready to train here), newest first")
+    _cap("train_3d", lambda a: bridge.train_3d(a["dataset"], bool(a.get("start", True)), int(a.get("steps", 30000)),
+                                               str(a.get("snapshots", "auto")), bool(a.get("hold_out", True)),
+                                               a.get("strategy", "mrnf")),
+         "Open a solved 3DGS dataset (SplatPipe job or images + sparse/0) here and train it (start=false: open and "
+         "wait for Start Training). Progress and the finished splat go back to the SplatPipe job.",
+         {"dataset": S, "start": B, "steps": N, "snapshots": S, "hold_out": B, "strategy": S}, ["dataset"])
+    _cap("link_status", lambda a: {"success": True, "status": bridge.link_status(a["dataset"])},
+         "Live status of a dataset's LichtFeld training (what the SplatPipe app shows)", {"dataset": S}, ["dataset"])
+    _cap("snapshot_3d", lambda a: bridge.snapshot_now(a["dataset"]),
+         "Save the splat of a running 3DGS training as it is now", {"dataset": S}, ["dataset"])
+    _cap("render_pan", lambda a: bridge.render_pan(a["source"], float(a.get("seconds", 8)), a.get("label", "")),
+         "Pan video of a finished splat (.ply), SplatPipe job or 4D run, starting from the current view",
+         {"source": S, "seconds": N, "label": S}, ["source"])
+    bridge.write_beacon()
     lf.log.info("SplatPipe plugin loaded")
 
 
