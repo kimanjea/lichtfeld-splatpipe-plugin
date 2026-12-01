@@ -1,0 +1,27 @@
+[project]
+name = "splatpipe"
+version = "0.1.0"
+description = "Spacetime 4D Gaussian splatting in LichtFeld Studio: from 1 to 30 synced cameras to a moving splat, every stage shown live, PLY-sequence playback and a compact web export. Every action is also an MCP capability."
+requires-python = ">=3.12,<3.13"
+authors = [{ name = "Azhar Amir Kimanje" }]
+readme = "README.md"
+license = "GPL-3.0-only"
+keywords = ["gaussian-splatting", "4dgs", "dynamic", "multi-camera", "video", "lichtfeld-plugin"]
+
+dependencies = [
+    "torch==2.11.0",
+    "gsplat==1.5.3",
+    "numpy>=1.26",
+    "pillow>=10.0",
+    "scipy>=1.11",
+]
+
+[project.urls]
+Repository = "https://github.com/kimanjea/lichtfeld-splatpipe-plugin"
+Issues = "https://github.com/kimanjea/lichtfeld-splatpipe-plugin/issues"
+
+[tool.lichtfeld]
+hot_reload = true
+plugin_api = ">=1,<2"
+lichtfeld_version = ">=0.5.0"
+required_features = []
