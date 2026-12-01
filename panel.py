@@ -42,6 +42,15 @@ class SplatPipePanel(lf.ui.Panel):
         self.box_boost = 2.0
         self.focus_share = 0.5
         self.focus_from_start = True
+        # scene setup (prepare_4d)
+        self.videos = ""
+        self.walk = ""
+        self.scene_name = ""
+        self.prep_seconds = 3.0
+        self.prep_start = 0.0
+        self.held_out = ""
+        self.sync = 0
+        self.base_steps = 7000
         st = core.settings()
         self.set_python, self.set_runs = st["python"], st["runs"]
         self.set_ffmpeg, self.set_colmap = st["ffmpeg"], st["colmap"]
@@ -75,6 +84,37 @@ class SplatPipePanel(lf.ui.Panel):
         ui.heading("SplatPipe 4DGS")
         ui.text_disabled("LichtFeld moments, then the SplatPipe 4D (spacetime) trainer. Both show live in External "
                          "training.")
+        if ui.collapsing_header("1. Scene setup (from camera videos)", default_open=not self.job_dir):
+            ui.text_disabled("A folder with one video per camera, all filming the same moment (1-30 cameras). Optional: a "
+                             "walkaround video of the still scene (needed for 1-5 cameras). Syncs, extracts frames, "
+                             "solves the cameras (COLMAP) and trains the starting splat here in LichtFeld.")
+            _, self.videos = ui.input_text_with_hint("Camera videos", "folder of videos (cam01.mp4, cam02.mp4, ...)",
+                                                     self.videos)
+            ui.same_line()
+            if ui.button("Browse##vids"):
+                p = lf.ui.open_folder_dialog("Folder of camera videos", self.videos)
+                if p:
+                    self.videos = p
+            _, self.walk = ui.input_text_with_hint("Walkaround video", "optional: full path to a walk around the still "
+                                                   "scene", self.walk)
+            _, self.scene_name = ui.input_text_with_hint("Scene name", "default: <videos folder>_scene", self.scene_name)
+            _, self.prep_seconds = ui.input_float("Clip length (s)", self.prep_seconds, 1.0, 5.0, "%.1f")
+            _, self.prep_start = ui.input_float("Start at (s)", self.prep_start, 1.0, 10.0, "%.1f")
+            _, self.held_out = ui.input_text_with_hint("Held-out camera", "optional: e.g. cam00.mp4 (kept for scoring, "
+                                                       "not trained)", self.held_out)
+            _, self.sync = ui.combo("Sync", self.sync, ["auto (timestamps, then audio, then motion)", "timestamps",
+                                                        "audio", "motion", "none (already in sync)"])
+            _, self.base_steps = ui.input_int("Starting splat steps", self.base_steps, 1000, 5000)
+            if ui.button_styled("Set up scene", "primary", (-1, 0)):
+                out = str(core.Path(core.settings()["runs"]) / self.scene_name) if self.scene_name else ""
+                r = core.prepare_4d(self.videos, out, self.walk, self.prep_seconds, 30.0, self.prep_start, 1280,
+                                    self.held_out, ["auto", "timestamps", "audio", "motion", "none"][self.sync],
+                                    int(self.base_steps))
+                if r.get("success"):
+                    self.job_dir, self.seconds = r["out"], self.prep_seconds
+                self.msg = r.get("error") or f"started {r['job']}: scene setup -> {r['out']} (then train below)"
+        ui.separator()
+        ui.heading("2. Train")
         _, self.job_dir = ui.input_text_with_hint("Scene job", "multi-camera scene folder (has rig.json)", self.job_dir)
         ui.same_line()
         if ui.button("Browse##job"):
@@ -202,6 +242,10 @@ class SplatPipePanel(lf.ui.Panel):
             with ui.row() as row:
                 if i["state"] == "running" and row.button(f"Stop##{i['id']}"):
                     j.stop()
+                if i["state"] == "done" and "4DGS" in i["title"] and row.button(f"Play result##{i['id']}"):
+                    run = i["title"].split("4DGS ", 1)[1].split(" (", 1)[0]
+                    r = core.load_sequence(str(core.Path(core.settings()["runs"]) / run))
+                    self.msg = r.get("error") or f"playing {run} in the sequencer: orbit, zoom, scrub"
                 if row.button(f"Watch##{i['id']}"):
                     label = "spacetime 4D" if "spacetime" in i["stage"] else "4D moments"
                     self.msg = str(core.watch(label))
