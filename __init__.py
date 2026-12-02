@@ -3,13 +3,14 @@
 Panel: SplatPipe (main panel tab). MCP: every action is a plugin capability, called with
 `plugin_invoke {"capability": "splatpipe.<name>", "args": {...}}` (list them with `plugin_list`):
 
-  splatpipe.train_4d       {job_dir, name?, seconds?, recipe?: v8lean|v8fast|v8|v7, stages?: both|moments|spacetime, iters?, scene?, watch?, moments?, extra?, focus_boxes?}
+  splatpipe.train_4d       {job_dir, name?, seconds?, recipe?: v8lean|focus|v8fast|v8|v7, stages?: both|moments|spacetime, iters?, scene?, watch?, moments?, extra?, focus_boxes?}
   splatpipe.focus_guide    {job_dir, source?: auto|points|base|moment, moments?}   point cloud / splat to draw boxes on
   splatpipe.clear_guide    {}                    remove the guide (boxes stay)
-  splatpipe.focus_scene    {path}   splatpipe.add_focus_box {size?, center?, job_dir?}   splatpipe.save_focus_boxes {out?}
+  splatpipe.focus_scene    {path}   splatpipe.add_focus_box {size?, center?, job_dir?}
+  splatpipe.save_focus_boxes {out?}   exactly the boxes in the scene (also while a 4D training runs: it switches to them)
   splatpipe.auto_focus_box {src, out?, by?: auto|cameras|splats, pad?, job_dir?}
   splatpipe.trim_base      {job_dir, keep?}      splatpipe.settings {python?, runs?, ffmpeg?, colmap?}   splatpipe.check_setup {}
-  splatpipe.prepare_4d     {videos, out?, walkaround?, seconds?, fps?, start?, width?, held_out?, sync?: auto|timestamps|audio|motion|none, base_steps?, then_recipe?: v8lean|v8fast|v8|v7}
+  splatpipe.prepare_4d     {videos, out?, walkaround?, seconds?, fps?, start?, width?, held_out?, sync?: auto|timestamps|audio|motion|events|none, event_times?, base_steps?, then_recipe?: v8lean|v8fast|v8|v7}
   splatpipe.status         {}                    every job: stage, progress, last lines, log path
   splatpipe.stop           {job}
   splatpipe.clear          {}                    forget finished jobs (running/queued stay)
@@ -77,13 +78,14 @@ def on_load():
          "job_dir and nothing shown, shows the scene's camera-solve points first",
          {"size": {"type": ["number", "array"]}, "center": {"type": "array", "items": N}, "job_dir": S})
     _cap("focus_guide", lambda a: core.focus_guide(a["job_dir"], a.get("source", "auto"), a.get("moments", "")),
-         "Show a guide to draw focus boxes on: the scene's camera-solve point cloud (points), starting splat (base), "
-         "a trained moment (moment), or the best available (auto)",
+         "Show a guide to draw focus boxes on (camera-solve points, starting splat, a trained moment, or auto: the "
+         "best available), with the scene's saved boxes back in place",
          {"job_dir": S, "source": S, "moments": S}, ["job_dir"])
     _cap("clear_guide", lambda a: core.clear_guide(), "Remove the focus-box guide from the scene (boxes stay)")
     _cap("settings", lambda a: {"success": True, "settings": core.save_settings(**a) if a else core.settings()},
-         "Read SplatPipe's settings, or set them: python (torch + gsplat), runs folder, ffmpeg, colmap",
-         {"python": S, "runs": S, "ffmpeg": S, "colmap": S})
+         "Read SplatPipe's settings, or set them: python (torch + gsplat), runs folder, ffmpeg, colmap, "
+         "splatpipe_results (the SplatPipe app's results folder; found automatically when empty)",
+         {"python": S, "runs": S, "ffmpeg": S, "colmap": S, "splatpipe_results": S})
     _cap("check_setup", lambda a: {"success": True, **core.check_setup()},
          "Check SplatPipe's tools: Python with torch + gsplat + CUDA, ffmpeg, COLMAP, runs folder")
     _cap("trim_base", lambda a: core.trim_base(a["job_dir"], int(a.get("keep", 200000))),
@@ -94,16 +96,18 @@ def on_load():
          "Box around where the clip moves most (run or moments folder): placed as 'Focus N' and saved",
          {"src": S, "out": S, "by": S, "pad": N, "job_dir": S}, ["src"])
     _cap("save_focus_boxes", lambda a: core.save_focus_boxes(a.get("out", "")),
-         "Save every 'Focus N' box to JSON for train_4d(focus_boxes=...)", {"out": S})
+         "Save exactly the 'Focus N' boxes in the scene to JSON for train_4d(focus_boxes=...). A running 4D training "
+         "picks up the saved file within 100 steps", {"out": S})
     _cap("prepare_4d", lambda a: core.prepare_4d(a["videos"], a.get("out", ""), a.get("walkaround", ""),
                                                   float(a.get("seconds", 3)), float(a.get("fps", 30)),
                                                   float(a.get("start", 0)), int(a.get("width", 1280)),
                                                   a.get("held_out", ""), a.get("sync", "auto"),
-                                                  int(a.get("base_steps", 7000)), a.get("then_recipe", "")),
-         "Scene setup from 1-30 camera videos: sync (timestamps/audio/motion), frames, camera solve, starting splat "
-         "(LichtFeld window); optionally then train_4d",
+                                                  int(a.get("base_steps", 7000)), a.get("then_recipe", ""),
+                                                  a.get("event_times", "")),
+         "Scene setup from 1-30 camera videos: sync (timestamps/audio/motion, or events: the clap's time in each video), "
+         "frames, camera solve, sync_check.jpg, starting splat (LichtFeld window); optionally then train_4d",
          {"videos": S, "out": S, "walkaround": S, "seconds": N, "fps": N, "start": N, "width": N, "held_out": S,
-          "sync": S, "base_steps": N, "then_recipe": S}, ["videos"])
+          "sync": S, "base_steps": N, "then_recipe": S, "event_times": S}, ["videos"])
     _cap("clear", lambda a: core.clear_finished(), "Forget stopped/failed/done jobs (logs stay on disk)")
     _cap("status", lambda a: {"success": True, "jobs": core.jobs()}, "All SplatPipe jobs and their progress")
     _cap("stop", lambda a: (core.find(a["job"]).stop() or {"success": True}) if core.find(a["job"])

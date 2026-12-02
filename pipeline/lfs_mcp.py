@@ -45,6 +45,27 @@ def tool(name, **arguments):
     return r.get("structuredContent", r)
 
 
+
+_DOC = {"id": None}
+MARK = "# SplatPipe runs its LichtFeld steps here. Your own scripts are never touched."
+
+
+def run_python(code, timeout_ms=60000):
+    """Run Python inside LichtFeld, in SplatPipe's own editor document (found by its first line, or made once),
+    so the user's open scripts are never replaced."""
+    if _DOC["id"] is None:
+        try:
+            for d in tool("editor_list_documents").get("documents", []):
+                if str(tool("editor_get_code", document_id=d["document_id"]).get("text", "")).startswith(MARK):
+                    _DOC["id"] = d["document_id"]
+                    break
+        except Exception:  # noqa: BLE001  (an older LichtFeld: make a new document)
+            pass
+    if _DOC["id"] is None:
+        _DOC["id"] = tool("editor_new_document", code=MARK + "\n", mode="python")["document_id"]
+    return tool("editor_run", document_id=_DOC["id"], code=MARK + "\n" + code, wait_for_completion=True,
+                timeout_ms=timeout_ms)
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("cmd", choices=["tools", "call", "train"])

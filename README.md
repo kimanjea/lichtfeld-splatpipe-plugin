@@ -1,122 +1,31 @@
 # SplatPipe for LichtFeld Studio
 
-Two routes, both shown live:
+A LichtFeld Studio plugin with two routes, both shown live:
 
 - **4D, 1 to 30 synced cameras**: moving Gaussian splats trained inside LichtFeld Studio, from a folder of camera
-  videos (here in the panel, or sent from the SplatPipe app's **4D in LichtFeld** route).
+  videos. Needs only this plugin.
 - **3D, one video**: the SplatPipe app pulls sharp frames and solves the cameras; LichtFeld trains, edits and renders.
-  The SplatPipe app follows the training live, and the finished splat goes back to it.
+  The SplatPipe app follows the training live, and the finished splat goes back to it. You can also train any COLMAP
+  dataset (`images/` + `sparse/0/`) here without the app.
 
-## Results
+## Quick start
 
-A 3-second, 20-camera clip ([Neural 3D Video](https://github.com/facebookresearch/Neural_3D_Video) *flame steak*)
-trained with this plugin in LichtFeld Studio 0.5.5 on an RTX 4060 Ti (8 GB):
+1. Check the [requirements](#requirements): an NVIDIA GPU, LichtFeld Studio 0.5 or later, COLMAP, ffmpeg, and a
+   CUDA toolkit with a C++ compiler.
+2. In LichtFeld: **Tools > Plugin Marketplace**. In **GitHub URL or shorthand**, paste
+   `https://github.com/kimanjea/lichtfeld-splatpipe-plugin` and press **Install**. The first install downloads about
+   3 GB of Python packages (torch, gsplat), so it takes several minutes. Wait until it says **Installed**.
+3. In the Plugin Marketplace, set **Filter** to **Installed**, find **splatpipe** and turn on **Load on Startup**.
+4. In the right panel, open the **SplatPipe** tab. If the **Setup** section is open, something is missing: see
+   [first-time setup](#first-time-setup). If it's closed, you're ready.
+5. Make sure the status bar at the bottom shows **MCP Local**. If it shows **MCP Off**, click it and choose **Turn
+   on**.
+6. Train something:
+   - **A moving splat from camera videos:** [Train a 4DGS, step by step](#train-a-4dgs-step-by-step).
+   - **A still splat from one video:** [3D: one video](#3d-one-video).
 
-![Flame steak, 3 seconds, trained with the plugin's v8 lean recipe and a focus box](docs/flame_steak_3s_focus_box.gif)
-
-The same clip, our earlier recipe (left: 80,000 steps, 68 minutes) next to the plugin's settings with a focus box
-(right: 7,000 steps, about 15 minutes in all). The focus box spends spare splats and steps on the cook and the torch:
-
-![Earlier recipe (left) and the plugin's settings with a focus box (right), same clip](docs/flame_steak_3s_old_vs_focus_box.gif)
-
-The settings that gave these results (the panel's defaults, plus a focus box):
-
-| Setting | Value |
-|---|---|
-| Recipe | **v8 lean** |
-| Stages | both (LichtFeld moments, then 4D) |
-| Steps per moment | 300 |
-| Base splats | 200,000 (**Trim base to ...** once) |
-| 4D steps | 7,000 |
-| Focus boxes | two: the cook, and the pan with the torch |
-| Time | moments 5.4 minutes, 4D 9.3 minutes |
-
-A 10-second, 18-camera clip (ENeRF-Outdoor *actor*) with 500 steps per moment, 500,000 base splats, 10,000 4D steps
-and focus boxes took about an hour on the same card (moments 28 minutes, 4D 37 minutes).
-
-Footage: Neural 3D Video dataset (Li et al., CVPR 2022, Meta), CC BY-NC 4.0.
-
-## 3D: one video, solved in the SplatPipe app, trained here
-
-SplatPipe does only what needs SplatPipe: sharp frames and the camera solve. Everything after that happens in
-LichtFeld.
-
-1. In the SplatPipe app, choose **New > 3D in LichtFeld** and add your video. It stops after the camera solve and
-   sends the scene here: LichtFeld starts if it isn't running, opens the scene and trains it.
-2. Or pick it here: **SplatPipe** tab > **3D: train a scene solved in the SplatPipe app** > **Solved scene** >
-   **Train 3DGS** (starts now) or **Open in LichtFeld** (you press **Start Training** in the Training tab).
-3. Watch it in the viewport. The SplatPipe app's Home shows the same training live (the viewport picture, step,
-   splats, time left), with **Pause**, **Stop & Save**, **Save Snapshot** and **Watch Live**.
-4. When it finishes, the splat goes back into the SplatPipe job: `<job>/lichtfeld/<job>_lichtfeld.ply`, a web file
-   `<job>/<job>.sog`, and the job's `latest.json`, so **Review** in the SplatPipe app opens it.
-5. Edit it here as usual, and press **Render pan** for a pan video that starts from the current view.
-
-| Control | What it does |
-|---|---|
-| **Training steps** | 30,000 is LichtFeld's standard; 7,000 a quick preview; 100,000 a large room |
-| **Snapshots at** | `auto` saves the splat at 1/4, 1/2 and 3/4 of the steps; `none`; or a list like `10000,20000` |
-| **Hold out pictures for scoring** | scores the splat (PSNR) on pictures it never trained on; off for a final build |
-| **Save snapshot now** | saves the splat as it is, without stopping |
-| **Render pan** | pan video of the finished splat, from the current view |
-
-Stopping training early (Training tab > Stop, or **Stop & Save** in the SplatPipe app) still saves what it reached
-and sends it back.
-
-## 4D: what it does
-
-1. **Scene setup**: turns a folder of camera videos into a trainable scene.
-   - Syncs the cameras by timestamps, sound or motion (see [Camera sync](#camera-sync)).
-   - Extracts the same moments from every camera.
-   - Solves where the cameras are with COLMAP.
-   - Trains a starting splat live in the LichtFeld window.
-   - Calibrated captures (EasyMocap / ENeRF: `intri.yml`, `extri.yml`, `images/<cam>/`) import directly, with no
-     sync or solve.
-2. **4D training**: LichtFeld trains the clip moment by moment, then SplatPipe's spacetime trainer turns it into one
-   4D splat, where every splat has its own moment, lifetime and motion. Both stages stream into LichtFeld's
-   **External training** panel.
-3. **Focus box**: a box around the subject (the actor, what they handle, a pet). Spare splats move into the box,
-   and the focus steps draw only the box: sharper motion with the same steps and splat count. Draw the box on a
-   point-cloud guide, or let SplatPipe find it from the motion.
-4. **Playback and export**: plays the result as a PLY sequence in the sequencer, and exports a compact web clip
-   (F4ST, MCP only).
-
-Every control has hover help. Every failure shows in the panel in plain words, and the full output is in the job's
-log.
-
-From the SplatPipe app: choose **New > 4D in LichtFeld** and pick the camera folder. The app sends it here
-(`splatpipe.train_4d_videos`): scene setup and training run in LichtFeld inside the app's job folder, and the app
-shows the progress and the viewport live, with **Stop**.
-
-## Camera sync
-
-Cameras that weren't started together (several phones) are lined up before any frames are taken. **Sync: auto**
-picks the best way the videos allow, in this order:
-
-| Way | When | How exact |
-|---|---|---|
-| **Timestamps** | every video has a start time: a capture app's `frame_timecodes.csv`, or a timecode track | exact, to the timestamps' precision |
-| **Sound** | every video has a soundtrack | to about a millisecond (GCC-PHAT on the first minute of sound) |
-| **Motion** | no shared timestamps or sound | to a frame or better when every camera sees a sharp event; steady movement can be off by a few frames |
-| **None** | the cameras were already in sync (genlocked rigs, datasets like N3DV) | no change |
-
-The sync report is the first line of the scene setup log: each camera's offset and how well it matched.
-
-What we tested, with cameras whose true offsets were known (one camera's video trimmed by set amounts):
-
-- **Sound:** offsets from 0.04 to 5 seconds came back exact (0.0 ms error).
-- **Motion**, on N3DV *coffee martini* (a steady pour, no sharp event): offsets of 0.5 and 3 seconds came back within
-  3 ms, but others were 100 to 250 ms out. So scene setup always warns when it falls back to motion. For motion sync,
-  clap or switch a light on in view of every camera at the start.
-
-What sync doesn't do:
-
-- **Within a frame:** frames are taken on each camera's own frame grid, so cameras that aren't genlocked can still be
-  up to half a frame apart (17 ms at 30 fps). The 4D trainer can learn a timing correction per camera: turn on
-  **Learn camera timing** in **2. Train** (MCP: `train_4d(extra="--time-offsets")`). It trains one camera per step,
-  so it is slower.
-- **Distance to the sound:** sound takes about 3 ms per metre, so cameras far from the sound lag a little.
-- **Rolling shutter** and clocks that drift during a long recording aren't corrected.
-- Calibrated imports (EasyMocap / ENeRF) are taken as already in sync.
+Every control has hover help. If something fails, the panel says why in plain words; see
+[When something fails](#when-something-fails).
 
 ## Requirements
 
@@ -134,92 +43,250 @@ LichtFeld installs the Python dependencies (torch with CUDA 13.0, gsplat, numpy,
 
 ## Install
 
-Pick one of three ways:
+SplatPipe isn't in the marketplace's catalog yet, so install it from its GitHub address. Pick one way:
 
-- **Marketplace:** LichtFeld > **Tools > Plugin Marketplace** > find **SplatPipe 4DGS** > **Install**.
-- **From GitHub:** in the Plugin Marketplace, paste `https://github.com/kimanjea/lichtfeld-splatpipe-plugin` into the
-  URL field > **Install**.
+- **From GitHub (recommended):**
+  1. LichtFeld > **Tools > Plugin Marketplace**.
+  2. In **GitHub URL or shorthand**, paste `https://github.com/kimanjea/lichtfeld-splatpipe-plugin` (or
+     `github:kimanjea/lichtfeld-splatpipe-plugin`) and press **Install**.
+  3. Wait for **Installed**. LichtFeld creates the plugin's own Python (`.venv`) and installs torch with CUDA,
+     gsplat, numpy, pillow and scipy into it: about 3 GB and several minutes on the first install. The plugin loads
+     when it's done.
+  4. Set **Filter** to **Installed**, find **splatpipe** and turn on **Load on Startup**, so it loads every time
+     LichtFeld starts.
 - **From a local folder (development):** close LichtFeld, then link the folder into LichtFeld's plugins folder:
   - Windows (cmd): `mklink /J "%USERPROFILE%\.lichtfeld\plugins\splatpipe" "<path to this folder>"`
   - Linux: `ln -s <path to this folder> ~/.lichtfeld/plugins/splatpipe`
 
-  Start LichtFeld, open **Tools > Plugin Marketplace**, find SplatPipe under **Installed**, and press **Load**. Turn
-  on **Load on Startup** so it loads every time. Edits to the code reload automatically (hot reload).
+  Start LichtFeld, open **Tools > Plugin Marketplace**, set **Filter** to **Installed**, find **splatpipe** and press
+  **Load** (the first load installs the Python packages, as above). Turn on **Load on Startup**. Edits to the `.py`
+  files reload the plugin automatically (hot reload); don't edit them while a job is running.
 
 When the plugin is loaded, the **SplatPipe** tab appears next to **Training** and **External training** in the right
-panel.
+panel. If it doesn't, check LichtFeld's log (`%USERPROFILE%\.lichtfeld\logs`) for `SplatPipe plugin loaded` or the
+error that stopped it.
+
+**Update:** in the Plugin Marketplace, find **splatpipe** under **Installed** and press **Update** (a local folder:
+`git pull` in it). The Python packages and your **Setup** paths are kept. **Uninstall:** the same card's
+**Uninstall**. Neither touches your runs folder.
 
 ## First-time setup
 
-1. Open the **SplatPipe** tab, then **Settings (tools)**.
-2. Fill in the paths:
-   - **Python:** leave it as is; it is the plugin's `.venv`.
-   - **COLMAP:** set `colmap.exe` if COLMAP isn't on your PATH.
-   - **ffmpeg:** set `ffmpeg.exe` if ffmpeg isn't on your PATH.
-   - **Runs folder:** a fast drive.
-3. Press **Save settings**, then **Check setup**. Every line should be `ok` or show a path, and the LichtFeld line
-   should show the running `LichtFeld-Studio.exe`.
-4. LichtFeld's MCP server must be on (it is by default). The status bar shows **MCP Local**; if it shows **MCP Off**,
-   click it and choose **Turn on**. Scene setup trains the starting splat in this window through it.
+The **Setup** section at the top of the **SplatPipe** tab opens by itself only when something is missing.
 
-## Train a 4DGS, end to end
+| Do | You'll see |
+|---|---|
+| **COLMAP**: the full path to `colmap.exe`, if COLMAP isn't on your PATH | |
+| **ffmpeg**: the full path to `ffmpeg.exe`, if ffmpeg isn't on your PATH (`ffprobe.exe` must be next to it) | |
+| **Runs folder**: a fast drive with tens of GB free (the default is `%USERPROFILE%\SplatPipe\runs`) | |
+| Press **Save and check** (the check can take a minute the first time) | `Everything is ready.` and one line per tool: `COLMAP: ...`, `ffmpeg: ...`, `Training: ok`, `Runs: ...` |
+
+`Something is missing` means one of those lines says `not found` or `not ready`; see
+[When something fails](#when-something-fails). The paths are kept in LichtFeld's plugin data folder
+(`%USERPROFILE%\.lichtfeld\data\plugin_data\splatpipe\settings.json`), so updating the plugin keeps them.
+
+LichtFeld's MCP server must be on (it is by default): the status bar at the bottom shows **MCP Local**. If it shows
+**MCP Off**, click it and choose **Turn on**. SplatPipe trains the still scene and the moments in this window
+through it.
+
+## Results
+
+A 3-second, 20-camera clip ([Neural 3D Video](https://github.com/facebookresearch/Neural_3D_Video) *flame steak*)
+trained with this plugin in LichtFeld Studio 0.5.5 on an RTX 4060 Ti (8 GB):
+
+![Flame steak, 3 seconds, trained with the plugin's v8 lean recipe and a focus box](docs/flame_steak_3s_focus_box.gif)
+
+The same clip, our earlier recipe (left: 80,000 steps, 68 minutes) next to the plugin's settings with a focus box
+(right: 7,000 steps, about 15 minutes in all). The focus box spends spare splats and steps on the cook and the torch:
+
+![Earlier recipe (left) and the plugin's settings with a focus box (right), same clip](docs/flame_steak_3s_old_vs_focus_box.gif)
+
+These came from SplatPipe's earlier **v8 lean** recipe (MCP `train_4d(recipe="v8lean")`) with a focus box: 300
+LichtFeld steps per moment, a 200,000-splat still scene, 7,000 4D steps, two boxes (the cook, and the pan with the
+torch); moments 5.4 minutes, 4D 9.3 minutes. The panel's **Train 4D** now uses the **focus** recipe (30,000 4D steps
+on your boxes, at most 150,000 splats); its results on this clip will replace these.
+
+A 10-second, 18-camera clip (ENeRF-Outdoor *actor*) with 500 steps per moment, 500,000 base splats, 10,000 4D steps
+and focus boxes took about an hour on the same card (moments 28 minutes, 4D 37 minutes).
+
+Footage: Neural 3D Video dataset, Meta Reality Labs Research (Li et al., CVPR 2022), CC BY-NC 4.0. See
+[Datasets and credits](#datasets-and-credits).
+
+## Train a 4DGS, step by step
+
+Open **4D: moving splat from camera videos** in the **SplatPipe** tab. There are three steps, each with one button.
+Every row says what to do and what you should see. If you see something else, the message under **Train 4D** says
+why; see [When something fails](#when-something-fails).
 
 **What you need:** a folder with one video per camera, all filming the same moment (`cam01.mp4`, `cam02.mp4`, ...),
-with only the camera videos in it. For 1 to 5 cameras, also film a slow walk around the still scene with one camera
-(the walkaround video), and keep that file outside the camera folder.
+and nothing else in it. With 1 to 5 cameras, also film a slow walk around the still scene with one camera (the
+walkaround video), and keep it outside the camera folder.
 
-### 1. Scene setup (about 3 to 10 minutes)
+**No footage yet?** Download *flame_steak* from [Neural 3D Video](https://github.com/facebookresearch/Neural_3D_Video),
+unzip it, and move `poses_bounds.npy` out so only the `camNN.mp4` videos are left. That's the clip in
+[Results](#results).
 
-1. **File > New Project** so the window is empty; save first if you need what's open. Scene setup refuses to touch a
-   window with unsaved changes, and the panel tells you if something is loaded.
-2. In **1. Scene setup**:
-   - **Camera videos:** **Browse** to the camera folder.
-   - **Walkaround video:** optional; **Browse** to the walk.
-   - **Clip length:** 3 s for a first test, then 10 s.
-   - **Start at:** where in the videos the clip starts.
-   - **Sync:** leave it on auto.
-3. Press **Set up scene**. The job appears under **Jobs**. The camera solve runs in the background, then the starting
-   splat trains live in the viewport.
-4. When it's done, **Scene job** under **2. Train** is filled in: `<runs>/<camera folder>_scene`.
+### 1. Scene (3 to 10 minutes)
 
-### 2. Focus box (optional, recommended for people and animals)
+| Do | You'll see |
+|---|---|
+| **File > New Project**. If LichtFeld asks about unsaved changes, press **Continue without saving** (or **Save Project As...** to keep them) | An empty window. The still scene trains here. |
+| **Camera videos > Browse**, pick the camera folder | The folder's path |
+| **Walkaround video > Browse** (only with 1 to 5 cameras) | The video's path |
+| **Clip length**: 3 for a first try. **Start at**: where the clip starts in the videos | |
+| Press **Set up scene** | `Setting up: watch the job below ...`. Under **Jobs**: `prepare 4D <folder> (3 s) [running]`. Above the buttons: `Scene: <folder>_scene`. |
+| Wait | The job's last line goes through the sync, the frames and the camera solve. Then the still scene trains in the viewport. The job says `[done]`. |
+| Press **Open sync check** | Every camera at the same moment. The person should be in the same pose in every picture. |
+| Poses differ? Type **Clap times** (when one clap happens in each video, e.g. `cam01=2.40,cam02=3.15`) and press **Set up scene** again | A new setup, lined up on the clap |
 
-1. Under **Focus box**, choose a **Guide**:
-   - **camera-solve points:** the scene's point cloud, ready as soon as the camera solve finishes.
-   - **starting splat:** the still scene, as splats.
-   - **a trained moment:** the subject mid-motion; available after the moments stage.
-   - **auto:** the best one that exists.
+### 2. Box what moves (2 to 5 minutes)
 
-   Press **Show guide**. All guides share training's coordinates, so a box drawn on any of them lands in the right
-   place.
-2. Press **Add box**. An orange box appears in the middle of the guide.
-3. Select **Focus 1** in the scene list. Move, rotate and resize its crop box with the gizmo until it surrounds the
-   subject and everything they reach for. Check it from at least two angles. Add more boxes for more subjects.
-4. Press **Save boxes**. They are written to `<scene job>/focus_boxes.json`, and **Train with focus boxes** turns on.
-5. Press **Clear guide** to remove the guide; the boxes stay.
+| Do | You'll see |
+|---|---|
+| Press **Show scene** | The still scene, and any boxes you saved. `Shown. Next: Add box ...` |
+| Press **Add box** | Eight orange dots in the middle of the scene. `Focus 1 added. Select it in the scene list ...` |
+| Select **Focus 1** in the scene list. Move, turn and size its box with the gizmo around what moves: the person, what they hold, where their arms reach. Check from two sides. | The orange box around the subject |
+| Something else moves (a pet, a second person)? Press **Add box** again | `Focus 2 added ...` |
+| Press **Save boxes** | `Saved Focus 1. Next: Train 4D.` The line under **2. Box what moves** lists the saved boxes. |
 
-Or let SplatPipe find the box: set **Stages** to **LichtFeld moments only**, press **Train 4DGS**, and when that job
-finishes press **Auto box: where it moves most**. Check the box, adjust it, **Save boxes**, then set **Stages** to
-**4D (spacetime) only** and train again; the moments are reused.
+Training uses exactly the boxes on screen when you press **Save boxes**. To remove a box, delete it in the scene list
+and save again.
 
-### 3. Train (about 15 minutes for a 3-second, 20-camera clip on an RTX 4060 Ti)
+### 3. Train
 
-1. In **2. Train**, check **Scene job** and **Seconds** (the same as the clip length).
-2. Set **Recipe**: **v8 lean** is the fast default.
-3. Set **Stages**: **both** runs LichtFeld moments, then 4D.
-4. Under **Speed**:
-   - **4D steps:** 7,000.
-   - **Steps per moment:** 300.
-   - **Base splats:** 200,000. Press **Trim base to ...** once to shrink the starting splat; fewer splats means
-     faster moments.
-5. Press **Train 4DGS**. Open the **External training** tab to watch: it connects to each stage as it starts. You
-   can also press **Watch** on the job.
-6. The first run compiles gsplat's CUDA kernels, which takes a few minutes once.
+| Do | You'll see |
+|---|---|
+| Press **Train 4D** | `Training: watch the job below and the External training tab.` Under **Jobs**: `4DGS <scene>_focus (focus, 3 s) [running]` |
+| Open the **External training** tab | First the moments: each moment of the clip trains in turn in this window (about 5 minutes for 3 seconds). The job's bar says `LichtFeld moments`. |
+| Wait | The bar switches to `spacetime training`, and External training shows the moving splat flipping through the clip. The first time, gsplat builds its CUDA kernels first (a few minutes at 0%). |
+| Wait for `[done]` | |
+
+**Train 4D** trains the whole clip with SplatPipe's **focus** recipe: the still scene comes from the LichtFeld
+moments, and the 4D trainer spends its splats and 30,000 steps on your boxes. It stays light, at most 150,000 splats.
+It also shrinks the still scene to 200,000 splats the first time, and reuses the moments when you train the same
+scene again. It saves the clip at steps 10,000 and 20,000 along the way (about 1.6 GB each for 2 seconds).
+
+### While it trains: fix a weak area
+
+Once the job's bar says `spacetime training`, you can draw in the window again.
+
+| Do | You'll see |
+|---|---|
+| Press **Show scene** | The person mid-motion, with your boxes |
+| **Add box** and fit it over the weak area (a blurry hand, a smeared prop), or adjust a box | |
+| Press **Save boxes** | `Saved ... The running training switches to them within a minute.` Then the job's line says `focus boxes updated, now N box(es)`. |
+
+From then on, training works on the new boxes too. A box added during training gets its splats as training moves
+spare ones there; it doesn't get the head start the first boxes get.
 
 ### 4. Watch the result
 
-When the job says `done`, press **Play result** on it. The 4D splat loads into the sequencer: press play, scrub,
-orbit and zoom.
+| Do | You'll see |
+|---|---|
+| Press **Play result** on the finished job | `Playing in the sequencer ...`. The clip in the sequencer at the bottom: press play, orbit, zoom. |
+| Press **Play step 10,000** or **Play step 20,000** | The clip as it was at that step, to compare with the result |
+| Press **Render pan** | A pan video from the current view. **Open video** plays it. |
+
+## 4D: what it does
+
+1. **Scene setup**: turns a folder of camera videos into a trainable scene.
+   - Syncs the cameras by timestamps, sound or motion (see [Camera sync](#camera-sync)).
+   - Extracts the same moments from every camera.
+   - Solves where the cameras are with COLMAP.
+   - Trains a starting splat live in the LichtFeld window.
+   - Calibrated captures (EasyMocap / ENeRF: `intri.yml`, `extri.yml`, `images/<cam>/`) import directly, with no
+     sync or solve.
+2. **4D training**: LichtFeld trains the clip moment by moment, then SplatPipe's spacetime trainer turns it into one
+   4D splat, where every splat has its own moment, lifetime and motion. Both stages stream into LichtFeld's
+   **External training** panel.
+3. **Focus boxes and the focus recipe**: SplatPipe is built for fast motion. You draw a box around what moves (the
+   actor, what they handle, a pet), and the **focus** recipe spends the splats and steps there: only splats inside a
+   box move, half the steps draw only the boxes, spare splats are sent into them, and the subject stays solid. The
+   still scene comes from the LichtFeld moments. The result stays light (at most 150,000 splats for a short clip,
+   from the first step) and the
+   motion gets long training (30,000 steps). Boxes can be added while it trains, over areas that look weak.
+4. **Playback and export**: plays the result as a PLY sequence in the sequencer, and exports a compact web clip
+   (F4ST, MCP only).
+
+Every control has hover help. Every failure shows in the panel in plain words, and the full output is in the job's
+log.
+
+From the SplatPipe app: choose **New > 4D in LichtFeld** and pick the camera folder. The app sends it here
+(`splatpipe.train_4d_videos`): scene setup and training run in LichtFeld inside the app's job folder, and the app
+shows the progress and the viewport live, with **Stop**.
+
+## Camera sync
+
+Cameras that weren't started together (several phones) are lined up before any frames are taken. **Set up scene**
+picks the best way the videos allow, in this order:
+
+| Way | When | How exact |
+|---|---|---|
+| **Timestamps** | every video has a start time: a capture app's `frame_timecodes.csv`, or a timecode track | exact, to the timestamps' precision |
+| **Sound** | every video has a soundtrack | to about a millisecond (GCC-PHAT on the first minute of sound) |
+| **Motion** | no shared timestamps or sound | within a frame or two when the cameras see a sharp event; steady movement can be off by several frames |
+| **Event times** | you choose it: type when one clap (or flash) happens in each video, e.g. `cam01=2.40,cam02=3.15` | as exact as your reading, the dependable fallback |
+| **None** | the cameras were already in sync (genlocked rigs, datasets like Neural 3D Video) | no change |
+
+Motion sync lines up every pair of cameras and solves one start time per camera from all the pairs together, so a
+camera that sees the action poorly from camera 1's side is placed by its neighbours.
+
+**Check it:** scene setup writes `sync_check.jpg` in the scene folder: every camera at the same moment of the clip
+(the one with the most motion), one labelled tile each. In sync, the subject is in the same pose in every tile.
+Press **Open sync check** under **1. Scene setup**. The setup log's first lines give each camera's offset and how well
+it matched.
+
+### Tested on unsynchronized cameras
+
+The test set follows Sync-NeRF's benchmark: Meta's Neural 3D Video *flame steak* (21 genlocked cameras), each camera's
+video started a random 0 to 1.5 seconds late, so the right answer is known. **Set up scene** (no
+sound, so motion):
+
+| | Result |
+|---|---|
+| Offsets found | all 21 cameras, delays up to 1.5 s |
+| Error | 17.7 ms on average (about half a frame), 56 ms at worst (under two frames) |
+| Camera solve | 60 of 60 pictures placed |
+
+![sync_check.jpg from that run: 20 training cameras and the held-out one at the same moment](docs/sync_check_flame_steak_unsync.jpg)
+
+Other checks with known offsets:
+
+- **Sound:** delays from 0.04 to 5 seconds came back exact (0.0 ms error).
+- **Motion on a steady scene** (Neural 3D Video *coffee martini*, a slow pour with no sharp event): most cameras
+  within a few frames, but some were off by more. Scene setup always warns when it falls back to motion: check the
+  sync check picture, and if it's off, type **Clap times**.
+
+**For your own capture:** record sound on every camera if you can. Either way, clap once in view of every camera
+after they're all recording.
+
+What sync doesn't do:
+
+- **Within a frame:** frames are taken on each camera's own frame grid, so cameras that aren't genlocked can still be
+  up to half a frame apart (17 ms at 30 fps). The 4D trainer can learn a timing correction per camera: turn on
+  with MCP: `train_4d(extra="--time-offsets")`. It trains one camera per step,
+  so it is slower.
+- **Distance to the sound:** sound takes about 3 ms per metre, so cameras far from the sound lag a little.
+- **Rolling shutter** and clocks that drift during a long recording aren't corrected.
+- Calibrated imports (EasyMocap / ENeRF) are taken as already in sync.
+
+## 3D: one video
+
+The SplatPipe app pulls sharp frames from your video and works out the cameras. LichtFeld trains the splat.
+
+| Do | You'll see |
+|---|---|
+| In the SplatPipe app, choose **New > 3D in LichtFeld** and add your video | When the camera solve is done, the app starts LichtFeld if needed and the training starts in the viewport |
+| Or here: open **3D: one video**, pick the **Scene**, press **Train 3D** | `Training in this window. Watch it in the viewport.` A line with the step and the time left, and a progress bar |
+| Wait for `Done` | The splat goes back to the SplatPipe app (`<job>/lichtfeld/<job>_lichtfeld.ply` and a web file `<job>/<job>.sog`), so **Review** in the app opens it |
+| Press **Render pan** | A pan video starting from the current view |
+
+**Save snapshot now** saves the splat without stopping. Stopping early (Training tab > Stop, or **Stop & Save** in the
+SplatPipe app) still saves what it reached and sends it back.
+
+**Without the SplatPipe app:** any COLMAP dataset works (a folder with `images/` and `sparse/0/`). Press **Other
+folder**, pick it, then **Train 3D**. The splat and its log go to `<runs folder>/<dataset folder name>_lichtfeld/`
+(**Show files** opens it).
 
 ## Where things go
 
@@ -227,10 +294,11 @@ All of these are inside the runs folder:
 
 | Path | What it is |
 |---|---|
-| `<scene>/` | the scene job: `rig.json`, frames, the camera solve (`rig_model/`), starting splat (`base/base.ply`), `focus_boxes.json` |
+| `<scene>/` | the scene job: `rig.json`, frames, the camera solve (`rig_model/`), starting splat (`base/base.ply`), `sync_check.jpg`, `focus_boxes.json` |
 | `<run>_moments/` | the LichtFeld moments (`sequence/frame_*.ply`) |
 | `<run>/sequence/frame_*.ply` | the 4D result, one PLY per frame |
 | `<run>/spacetime.pt` | the 4D model (for web export) |
+| `<run>/snapshots/step_N/` | the clip saved at steps 10,000 and 20,000 of **Train 4D** (other recipes: MCP `train_4d(extra="--save-every 10000")`); **Play step N** on the job plays it |
 | `<scene>_prepare.log`, `<run>_job.log` | full logs of each job |
 | `<run>/<run>_pan.mp4` | a pan video (**Render pan**) |
 
@@ -250,7 +318,7 @@ A 4D job keeps its scene in `<job>/scene/`, the trained clip in `<job>/<job>_<re
 `<job>/lichtfeld/status.json` (with `preview.png`).
 
 The plugin finds this folder by itself (the SplatPipe app reports it in `%LOCALAPPDATA%\SplatPipe\comfyui.json`);
-set **Settings (tools) > SplatPipe results** only if it doesn't. In return the plugin writes
+set it with MCP `settings(splatpipe_results=...)` only if it doesn't. In return the plugin writes
 `%LOCALAPPDATA%\SplatPipe\lichtfeld.json` (this LichtFeld's program and MCP address), so the SplatPipe app can start
 LichtFeld and reach it on any port.
 
@@ -265,9 +333,9 @@ in the job's log.
 | `LichtFeld loaded N of the M placed cameras` | some cameras have an invalid pose or focal length; check LichtFeld's log, or retake with more overlap |
 | `camera solve: few pictures placed` | more overlap or texture, a slower walkaround, or fewer, closer cameras |
 | `torch + gsplat + CUDA: NOT ready` | the `.venv` install failed or is still running; press **Reload** on the plugin, or set **Python** to another python.exe that has torch (CUDA) and gsplat |
-| gsplat build error on the first training | install Visual Studio Build Tools (C++) and a CUDA toolkit with the same major version as torch (13.x) |
-| `colmap` / `ffmpeg` not found | set them in **Settings (tools)**, then **Check setup** |
-| External training stays empty | the stage hasn't started its session yet; press **Watch** on the job |
+| gsplat build error on the first training (`Ninja is required`, `cl` not found) | **Setup > Save and check**: the `first build` line shows what's missing. Install Visual Studio Build Tools (Desktop development with C++) and a CUDA toolkit with the same major version as torch (13.x), then train again |
+| `colmap` / `ffmpeg` not found | set them in **Setup**, then **Save and check** |
+| External training stays empty | the stage hasn't started yet; it connects by itself a few seconds after the job's bar changes |
 | `SplatPipe panel error: ...` | the panel caught an internal error; the traceback is in LichtFeld's log (`%USERPROFILE%\.lichtfeld\logs`) |
 
 Only one job uses the GPU at a time; the others wait in the list. **Stop** ends a job, and **Clear finished** tidies
@@ -281,12 +349,14 @@ rejected, not ignored.
 
 | Capability | Arguments |
 |---|---|
-| `prepare_4d` | `videos`, `out?`, `walkaround?`, `seconds?`, `fps?`, `start?`, `width?`, `held_out?`, `sync?`, `base_steps?`, `then_recipe?` |
-| `train_4d` | `job_dir`, `name?`, `seconds?`, `recipe?` (v8lean, v8fast, v8, v7), `stages?` (both, moments, spacetime), `iters?`, `moment_iters?`, `moments?`, `extra?`, `focus_boxes?`, `watch?` |
+| `prepare_4d` | `videos`, `out?`, `walkaround?`, `seconds?`, `fps?`, `start?`, `width?`, `held_out?`, `sync?` (auto, timestamps, audio, motion, events, none), `event_times?`, `base_steps?`, `then_recipe?` |
+| `train_4d` | `job_dir`, `name?`, `seconds?`, `recipe?` (v8lean (default), focus (needs `focus_boxes`), v8fast, v8, v7), `stages?` (both, moments, spacetime), `iters?`, `moment_iters?`, `moments?`, `scene?`, `extra?`, `focus_boxes?`, `watch?` |
 | `focus_guide` | `job_dir`, `source?` (auto, points, base, moment), `moments?` |
 | `clear_guide` | none |
+| `focus_scene` | `path` (a run or moments folder, or a `.ply`): show one moment to draw boxes on |
 | `add_focus_box` | `size?`, `center?`, `job_dir?` |
-| `save_focus_boxes` | `out?` |
+| `save_focus_boxes` | `out?`, `replace?` (keeps saved boxes not in the scene unless true); a running 4D training picks the file up |
+| `forget_focus_boxes` | `file` |
 | `auto_focus_box` | `src`, `out?`, `by?`, `pad?`, `job_dir?` |
 | `trim_base` | `job_dir`, `keep?` |
 | `status` | none |
@@ -311,6 +381,33 @@ rejected, not ignored.
 The pipeline scripts read their tools from environment variables that the plugin sets for them:
 `SPLATPIPE_FFMPEG`, `SPLATPIPE_COLMAP`, `SPLATPIPE_LICHTFELD`, `SPLATPIPE_LFS_PYTHON` and `SPLATPIPE_MCP_URL` (this
 window's MCP server, so a changed MCP port works).
+
+## Datasets and credits
+
+The clips and tests in this README use these datasets. They are not part of the plugin, and each has its own licence.
+
+- **Neural 3D Video** (flame steak, coffee martini, cut roasted beef): Meta Reality Labs Research. Tianye Li, Mira
+  Slavcheva, Michael Zollhöfer, Simon Green, Christoph Lassner, Changil Kim, Tanner Schmidt, Steven Lovegrove, Michael
+  Goesele, Richard Newcombe and Zhaoyang Lv, *Neural 3D Video Synthesis from Multi-view Video*, CVPR 2022.
+  [github.com/facebookresearch/Neural_3D_Video](https://github.com/facebookresearch/Neural_3D_Video), licensed
+  [CC BY-NC 4.0](https://creativecommons.org/licenses/by-nc/4.0/) (non-commercial).
+- **ENeRF-Outdoor** (actor): Haotong Lin, Sida Peng, Zhen Xu, Yunzhi Yan, Qing Shuai, Hujun Bao and Xiaowei Zhou,
+  *Efficient Neural Radiance Fields for Interactive Free-viewpoint Video*, SIGGRAPH Asia 2022, Zhejiang University.
+  [github.com/zju3dv/ENeRF](https://github.com/zju3dv/ENeRF).
+- The unsynchronized test set follows **Sync-NeRF** (Seoha Kim, Jeongmin Bae, Youngsik Yun, Hahyun Lee, Gun Bang and
+  Youngjung Uh, *Sync-NeRF: Generalizing Dynamic NeRFs to Unsynchronized Videos*, AAAI 2024): the Neural 3D Video
+  cameras, each started a random time late.
+
+```bibtex
+@inproceedings{li2022neural,
+  title     = {Neural 3D Video Synthesis from Multi-view Video},
+  author    = {Li, Tianye and Slavcheva, Mira and Zollh{\"o}fer, Michael and Green, Simon and Lassner, Christoph and
+               Kim, Changil and Schmidt, Tanner and Lovegrove, Steven and Goesele, Michael and Newcombe, Richard and
+               Lv, Zhaoyang},
+  booktitle = {Proceedings of the IEEE/CVF Conference on Computer Vision and Pattern Recognition (CVPR)},
+  year      = {2022}
+}
+```
 
 ## License
 

@@ -5,7 +5,9 @@ video of the static scene (required for 1-5 cameras, recommended up to ~10).
 
 1. sync      timestamps when every camera has one (capture-app frame_timecodes.csv, or a timecode track): exact.
              Otherwise the soundtracks are lined up (GCC-PHAT cross-correlation, ~1 ms); without usable audio, the
-             motion in each view is lined up (frame-difference curves). Per-camera offset + confidence are reported.
+             motion in each view is lined up (frame-difference curves, every camera pair solved together). Or
+             --sync events: the time of one sharp event (a clap) in each video, typed in. Per-camera offset +
+             confidence are reported, and sync_check.jpg shows every camera at the same moment to check it.
              Residual sub-frame error: train with --time-offsets (the spacetime trainer learns it).
 2. extract   the same moments from every camera: --seconds at --fps from --start, --width wide (cam1..camN)
 3. align     COLMAP (GPU build) on the walkaround frames + every camera's first frame (no walkaround: a few moments
@@ -16,7 +18,8 @@ video of the static scene (required for 1-5 cameras, recommended up to ~10).
              exactly what lfs_4d.py / spacetime_scratch.py / the SplatPipe plugin's train_4d take.
 
 usage: python prepare_4d.py <videos folder> <out job folder> [--walkaround video] [--seconds 3] [--fps 30]
-         [--start 0] [--width 1280] [--held-out cam00.mp4] [--sync auto|timestamps|audio|motion|none]
+         [--start 0] [--width 1280] [--held-out cam00.mp4] [--sync auto|timestamps|audio|motion|events|none]
+         [--event-times "cam01=2.40,cam02=3.15,..."]
          [--base-steps 7000] [--walk-frames 100] [--no-base]
 """
 import argparse
@@ -48,7 +51,9 @@ ap.add_argument("--fps", type=float, default=30.0)
 ap.add_argument("--start", type=float, default=0.0, help="seconds into the common (synced) timeline")
 ap.add_argument("--width", type=int, default=1280)
 ap.add_argument("--held-out", default="", help="video file name kept out of training, for scoring (_cam00)")
-ap.add_argument("--sync", default="auto", choices=["auto", "timestamps", "audio", "motion", "none"])
+ap.add_argument("--sync", default="auto", choices=["auto", "timestamps", "audio", "motion", "events", "none"])
+ap.add_argument("--event-times", default="", help="--sync events: when one sharp event (a clap) happens in each video, "
+                "in seconds from that video's start: 'cam01=2.40,cam02.mp4=3.15,...' (every camera)")
 ap.add_argument("--base-steps", type=int, default=7000)
 ap.add_argument("--walk-frames", type=int, default=100)
 ap.add_argument("--no-base", action="store_true", help="stop after the camera solve")
@@ -188,27 +193,61 @@ elif len(cams) > 1 and mode in ("auto", "audio") and all(c["audio"] for c in cam
     if min(conf[1:]) < 3:
         say("WARNING: weak audio match for " + ", ".join(c["name"] for c, q in zip(cams, conf) if q < 3)
             + "; check the sync report (try --sync motion)")
+elif mode == "events":
+    # the user's own sync: when one sharp event (a clap, a flash) happens in each video, read off a player
+    given = {}
+    for part in filter(None, (x.strip() for x in a.event_times.replace(";", ",").split(","))):
+        if "=" not in part:
+            raise SystemExit(f"[prep] --event-times: '{part}' is not camera=seconds (e.g. cam01=2.40)")
+        k, v = part.split("=", 1)
+        given[Path(k.strip()).stem.lower()] = float(v)
+    keys = [Path(c["video"]).stem.lower() if c["name"] == Path(c["video"]).stem else c["name"].lower() for c in cams]
+    missing = [c["name"] for c, k in zip(cams, keys) if k not in given and c["name"].lower() not in given]
+    if missing:
+        raise SystemExit("[prep] --sync events: no event time for " + ", ".join(missing)
+                         + " (give one for every camera, e.g. cam01=2.40,cam02=3.15)")
+    ev = [given.get(k, given.get(c["name"].lower())) for c, k in zip(cams, keys)]
+    offsets = [e - min(ev) for e in ev]                  # the camera where the event comes earliest skips nothing
+    how = "event times (entered)"
 elif len(cams) > 1 and mode in ("auto", "motion", "audio"):
+    # Every camera pair is lined up (a camera may see the shared motion better from its neighbours than from camera 1),
+    # then one start time per camera is solved from all pairs together, by weighted least squares with Huber
+    # reweighting so a few bad pairs don't pull it.
     span = min(60.0, min(c["length"] for c in cams))
-    ref = motion_curve(cams[0]["video"], span)
-    rel, corr = [0.0], [1.0]
-    for c in cams[1:]:
-        late, r, z = motion_lag(ref, motion_curve(c["video"], span), min(10.0, span / 3))
-        rel.append(-late)          # as for audio: a camera that started later skips less
-        corr.append(r)
-        conf[cams.index(c)] = z
-    base = max(0.0, -min(rel))
-    offsets = [base + r for r in rel]
-    how = "motion (frame-difference curves, sub-frame)"
-    # Tested on genlocked N3DV cameras with known start delays: sharp, shared motion lines up to a few ms; steady
-    # movement (a pour) left some cameras 100-250 ms out, and the match scores didn't reliably show which. So always say so.
-    weak = [c["name"] for c, r, z in zip(cams[1:], corr[1:], conf[1:]) if r < 0.5 or z < 3]
-    say("WARNING: motion sync is approximate" + (f" (weakest: {', '.join(weak)})" if weak else "") + ". It is exact "
-        "only when every camera sees a sharp event (a clap, a light switched on, a ball dropped) in the first minute; "
-        "steady movement can be off by a few frames. Use timestamps or sound if you can, check the result, and train "
-        "with time offsets (extra: --time-offsets).")
-say("sync: " + how + " | " + ", ".join(f"{c['name']} +{o:.3f}s" + (f" (q {q:.1f})" if how.startswith(("audio", "motion")) else "")
-                                     for c, o, q in zip(cams, offsets, conf)))
+    curves = [motion_curve(c["video"], span) for c in cams]
+    n, pairs = len(cams), []
+    for i in range(n):
+        for j in range(i + 1, n):
+            late, r, _z = motion_lag(curves[i], curves[j], min(10.0, span / 3))     # how much later j started than i
+            pairs.append((i, j, late, max(r, 0.0) ** 2))
+    A = np.zeros((len(pairs), n))
+    for row, (i, j, _d, _w) in enumerate(pairs):
+        A[row, j], A[row, i] = 1.0, -1.0
+    d = np.array([p[2] for p in pairs])
+    w0 = np.array([p[3] for p in pairs]) + 1e-6
+    w = w0.copy()
+    for _ in range(10):
+        sw = np.sqrt(w)
+        late = np.linalg.lstsq(np.vstack([A * sw[:, None], np.eye(n)[:1] * 1e3]), np.concatenate([d * sw, [0.0]]),
+                               rcond=None)[0]
+        res = np.abs(A @ late - d)
+        w = w0 * np.where(res <= 1 / 30, 1.0, (1 / 30) / np.maximum(res, 1e-9))
+    offsets = list(late.max() - late)                    # the camera that started last skips nothing
+    for k in range(n):                                   # how well each camera's pairs agree, in ms (lower is better)
+        mine = [res[r] for r, (i, j, _d, _w) in enumerate(pairs) if k in (i, j)]
+        conf[k] = float(np.median(mine) * 1000) if mine else 0.0
+    how = "motion (frame-difference curves, every camera pair, sub-frame)"
+    # Tested on genlocked N3DV cameras (Meta's Neural 3D Video) with known random start delays: with a sharp, shared
+    # event (a blowtorch) every camera came within a frame; a steady pour left some cameras 100+ ms out. So always say so.
+    weak = [c["name"] for c, q in zip(cams, conf) if q > 33]
+    say("WARNING: motion sync is approximate" + (f" (least sure: {', '.join(weak)})" if weak else "") + ". It is "
+        "exact only when every camera sees a sharp event (a clap, a light switched on, a ball dropped) in the first "
+        "minute; steady movement can be off by a few frames. Press Open sync check: if the poses differ, type Clap "
+        "times (when one clap happens in each video) and press Set up scene again.")
+say("sync: " + how + " | " + ", ".join(
+    f"{c['name']} +{o:.3f}s" + (f" (match {q:.1f})" if how.startswith("audio") else f" (pairs agree to {q:.0f} ms)"
+                                if how.startswith("motion") else "")
+    for c, o, q in zip(cams, offsets, conf)))
 avail = min(c["length"] - o for c, o in zip(cams, offsets)) - a.start
 seconds = min(a.seconds, avail)
 if seconds <= 0:
@@ -237,6 +276,49 @@ if held:
 else:
     (out / "_cam00").mkdir(exist_ok=True)
 say(f"extracted {steps} moments x {len(train)} cameras at {a.fps:g} fps, {a.width} px ({time.time() - T0:.0f} s)")
+
+
+def sync_check():
+    """sync_check.jpg: every camera at the same moment, the one where the first camera changes most (so a camera
+    that is off in time shows the subject somewhere else), one labelled tile per camera."""
+    from PIL import Image, ImageDraw
+    first = sorted((images / names[0]).glob("*.jpg"))
+    prev, best, k_best = None, -1.0, len(first) // 2
+    for k, f in enumerate(first):
+        im = Image.open(f)
+        im.draft("L", (160, 120))
+        cur = np.asarray(im.convert("L").resize((80, 60)), np.float32)
+        if prev is not None and float(np.abs(cur - prev).mean()) > best:
+            best, k_best = float(np.abs(cur - prev).mean()), k
+        prev = cur
+    tiles = [(nm, images / nm / f"{k_best:05d}.jpg") for nm in names]
+    if held:
+        tiles.append(("held out", out / "_cam00" / f"{k_best:05d}.jpg"))
+    tw = 360
+    cols = min(5, len(tiles))
+    th = None
+    shots = []
+    for nm, f in tiles:
+        im = Image.open(f).convert("RGB")
+        im = im.resize((tw, int(im.height * tw / im.width)))
+        th = th or im.height
+        ImageDraw.Draw(im).rectangle((0, 0, tw, 22), fill=(0, 0, 0))
+        ImageDraw.Draw(im).text((6, 5), f"{nm}  moment {k_best}", fill=(255, 255, 255))
+        shots.append(im.resize((tw, th)))
+    rows = (len(shots) + cols - 1) // cols
+    sheet = Image.new("RGB", (cols * tw, rows * th), (16, 16, 16))
+    for i, im in enumerate(shots):
+        sheet.paste(im, ((i % cols) * tw, (i // cols) * th))
+    sheet.save(out / "sync_check.jpg", quality=85)
+    return k_best
+
+
+try:
+    k = sync_check()
+    say(f"sync check: {out / 'sync_check.jpg'} (every camera at moment {k}: the subject should be in the same pose "
+        "in every tile)")
+except Exception as e:  # noqa: BLE001  (a missing check picture never stops scene setup)
+    say(f"sync check picture skipped: {e}")
 
 # ---------------------------------------------------------------- 3. align
 solve = out / "rig_images"

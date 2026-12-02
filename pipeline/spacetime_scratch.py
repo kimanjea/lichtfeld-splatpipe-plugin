@@ -121,12 +121,21 @@ ap.add_argument("--focus-boxes", default="",
                 help="JSON of 3D boxes the user drew in LichtFeld (SplatPipe 'focus boxes'): focus steps render one of "
                      "these boxes (picked at random) instead of the automatic moving area; inside the boxes every "
                      "moving splat is kept in the warm start (no --move-min cut) and relocation sends splats there "
-                     "--box-boost times as often. Splat count and steps are unchanged")
+                     "--box-boost times as often. Splat count and steps are unchanged. The file is read again "
+                     "whenever it changes during training (Save boxes in LichtFeld): boxes can be added or moved "
+                     "mid-run, and each version is kept in <out>/focus_boxes/")
 ap.add_argument("--box-solid", action="store_true",
                 help="with --focus-boxes: no opacity penalty (--opac-reg) for splats inside the boxes, so the subject's "
                      "moving splats can stay solid instead of fading toward see-through")
 ap.add_argument("--box-boost", type=float, default=4.0, help="with --focus-boxes: relocation preference for splats "
                                                                "inside the boxes (1 = none)")
+ap.add_argument("--hard-cap", action="store_true",
+                help="--max-splats is a hard limit from the start: the warm start's moving copies get at most half of "
+                     "it, and the still splats keep only their most visible ones (inside the focus boxes counted "
+                     "--box-boost times). Without it the cap only limits growth and the start may be larger")
+ap.add_argument("--save-every", type=int, default=0,
+                help="also save the clip every N steps (e.g. 10000) to <out>/snapshots/step_N/ (spacetime.pt + "
+                     "sequence/frame_*.ply, playable like the final result); 0 = only the final result")
 ap.add_argument("--ssim-half", action="store_true", help="compute the SSIM term on half-size pictures (cheaper)")
 ap.add_argument("--no-live", action="store_true", help="don't offer a live view to LichtFeld's External training tab")
 ap.add_argument("--label", default="", help="name shown in LichtFeld's External training list")
@@ -162,12 +171,36 @@ n0 = len(base)
 extent = float(np.linalg.norm(np.percentile(base[:, XYZ], 95, 0) - np.percentile(base[:, XYZ], 5, 0)))
 # user focus boxes (oriented 3D boxes: centre + three half-extent axes, in the training splats' coordinates)
 BOX_C = BOX_A = None
+BOX_MTIME = 0.0
+BOX_HISTORY = []                                                          # (step, boxes) each time the file changed
+
+
+def read_boxes(path):
+    """The boxes in a focus-box file as (centres (nb, 3), axes (nb, 3, 3)), or None if it is missing, empty or
+    half-written (the file can change while training runs)."""
+    try:
+        bx = json.loads(Path(path).read_text(encoding="utf-8"))["boxes"]
+        c = np.array([b["center"] for b in bx], np.float64).reshape(-1, 3)
+        ax = np.array([b["axes"] for b in bx], np.float64).reshape(-1, 3, 3)
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    return (c, ax) if len(c) else None
+
+
+def keep_boxes(step):
+    """Keep a copy of the boxes the run uses from this step on."""
+    (out / "focus_boxes").mkdir(exist_ok=True)
+    shutil.copyfile(a.focus_boxes, out / "focus_boxes" / f"step_{step:06d}.json")
+    BOX_HISTORY.append({"step": step, "boxes": len(BOX_C)})
+
+
 if a.focus_boxes:
-    _bx = json.loads(Path(a.focus_boxes).read_text())["boxes"]
-    if not _bx:
+    _b = read_boxes(a.focus_boxes)
+    if _b is None:
         raise SystemExit(f"{a.focus_boxes} has no boxes")
-    BOX_C = np.array([b["center"] for b in _bx], np.float64)              # (nb, 3)
-    BOX_A = np.array([b["axes"] for b in _bx], np.float64)                # (nb, 3 axes, 3)
+    BOX_C, BOX_A = _b                                                     # (nb, 3), (nb, 3 axes, 3)
+    BOX_MTIME = Path(a.focus_boxes).stat().st_mtime
+    keep_boxes(0)
 
 
 def in_boxes(X):
@@ -233,10 +266,37 @@ if a.init_warm:
             + (f" ({int((mov & inb).sum()):,} inside the focus boxes, where the {a.move_min:.1%} cut is off)"
                if inb is not None else ""))
     ns, nm = int((~mov).sum()), int(mov.sum())
-    budget = a.warm_budget or max(a.max_splats, 2 * ns)                 # keep the moving copies from swamping the GPU on big moments
-    if nm and ns + nm * len(range(0, T, a.warm_slice)) > budget:
-        a.warm_slice = max(a.warm_slice, math.ceil(nm * T / max(1, budget - ns)))
-        say(f"[sts] {nm:,} moving splats per moment: copied every {a.warm_slice} moments to stay near {budget:,}")
+    keep_still = ~mov
+    if a.hard_cap:
+        # light by design: the moving copies (the subject) get at most half of the cap, the still scene the rest,
+        # keeping its most visible splats (those inside the focus boxes count box_boost times)
+        cap = a.max_splats
+        sc = mid[:, [wix[f"scale_{i}"] for i in range(3)]].astype(np.float64)
+        score = (1 / (1 + np.exp(-mid[:, wix["opacity"]].astype(np.float64)))) * np.exp(2 * sc.mean(1))
+        if inb is not None:
+            score = np.where(inb, score * max(1.0, a.box_boost), score)
+        move_budget = cap // 2
+        if nm > move_budget:                    # not even one copy each fits: keep the most visible movers moving
+            keep_m = np.zeros(len(mov), bool)
+            keep_m[np.argsort(-np.where(mov, score, -np.inf))[:move_budget]] = True
+            mov = mov & keep_m
+            nm = int(mov.sum())
+        while nm and nm * len(range(0, T, a.warm_slice)) > move_budget:
+            a.warm_slice += 1
+        still_budget = cap - nm * len(range(0, T, a.warm_slice))
+        keep_still = ~mov
+        if int(keep_still.sum()) > still_budget:
+            ks = np.zeros(len(mov), bool)
+            ks[np.argsort(-np.where(keep_still, score, -np.inf))[:still_budget]] = True
+            keep_still = ks & ~mov
+        say(f"[sts] hard cap {cap:,}: {nm:,} moving splats copied every {a.warm_slice} moments, "
+            f"{int(keep_still.sum()):,} of {int((~mov).sum()):,} still splats kept (the most visible)")
+        ns = int(keep_still.sum())
+    else:
+        budget = a.warm_budget or max(a.max_splats, 2 * ns)             # keep the moving copies from swamping the GPU on big moments
+        if nm and ns + nm * len(range(0, T, a.warm_slice)) > budget:
+            a.warm_slice = max(a.warm_slice, math.ceil(nm * T / max(1, budget - ns)))
+            say(f"[sts] {nm:,} moving splats per moment: copied every {a.warm_slice} moments to stay near {budget:,}")
 
     class _Moments:                                     # Sw[k] -> that moment's rows (read on demand, cached)
         def __init__(self):
@@ -256,8 +316,8 @@ if a.init_warm:
                 "sh0": rows[:, [wix[f"f_dc_{i}"] for i in range(3)]][:, None, :],
                 "shN": rows[:, [wix[p] for p in rest]].reshape(n, 3, k_rest).transpose(0, 2, 1)}
 
-    still = mid[~mov].copy()
-    still[:, WX] = Pm[~mov]
+    still = mid[keep_still].copy()
+    still[:, WX] = Pm[keep_still]
     parts = {g: [v] for g, v in wsplit(still).items()}
     parts["vel"] = [np.zeros((ns, 3))]
     parts["tau"] = [np.full(ns, (T - 1) / 2)]
@@ -617,12 +677,61 @@ def next_window():
 FLOOR = None
 WIN = (0, T - 1)
 FOCUS_LOG = {"n": 0, "px": 0.0}
+
+
+def write_clip(folder):
+    """Write the clip as it is now: spacetime.pt and one PLY per moment (only the splats alive then)."""
+    (folder / "sequence").mkdir(parents=True, exist_ok=True)
+    torch.save({g: v.detach().cpu() for g, v in params.items()}, folder / "spacetime.pt")
+    counts = []
+    P = len(props)
+    with torch.no_grad():
+        for k in range(T):
+            alive, means, opac = at_time(float(k), cut=1 / 255)
+            n = int(alive.sum())
+            rows = np.zeros((n, P), np.float32)
+            rows[:, XYZ] = means.cpu().numpy()
+            rows[:, [ix[f"rot_{i}"] for i in range(4)]] = params["quats"][alive].cpu().numpy()
+            rows[:, [ix[f"scale_{i}"] for i in range(3)]] = params["scales"][alive].cpu().numpy()
+            o = opac.clamp(1e-6, 1 - 1e-6)
+            rows[:, ix["opacity"]] = torch.log(o / (1 - o)).cpu().numpy()
+            rows[:, [ix[f"f_dc_{i}"] for i in range(3)]] = params["sh0"][alive][:, 0].cpu().numpy()
+            rows[:, [ix[p] for p in rest]] = params["shN"][alive].transpose(1, 2).reshape(n, -1).cpu().numpy()
+            write_ply(folder / "sequence" / f"frame_{k:05d}.ply", props, rows)
+            counts.append(n)
+    return counts
+
+
+if a.save_every > 0:
+    say(f"[sts] saving the clip every {a.save_every:,} steps to {out / 'snapshots'}")
 if a.focus_share > 0:
     say(f"[sts] focus steps: {a.focus_share:.0%} of the {'steps (from step 1)' if a.focus_coarse else 'full-resolution steps'} render only a box around "
         + (f"one of the user's {len(BOX_C)} focus boxes" if BOX_C is not None else "what moves")
         + f" (margin {a.focus_pad} px, at least {a.focus_min} px)")
 for it in range(1, a.iters + 1):
     CUR["it"] = it
+    if a.focus_boxes and it % 100 == 0:
+        # boxes saved again in LichtFeld while this runs: use the new set from now on
+        try:
+            mt = Path(a.focus_boxes).stat().st_mtime
+        except OSError:
+            mt = BOX_MTIME
+        if mt != BOX_MTIME:
+            _b = read_boxes(a.focus_boxes)
+            if _b is None:
+                if time.time() - mt > 5:                                  # not just half-written: keep the old boxes
+                    BOX_MTIME = mt
+                    say(f"[sts] step {it}: {Path(a.focus_boxes).name} changed but has no boxes; keeping the "
+                        f"{len(BOX_C)} box(es) in use")
+            else:
+                BOX_MTIME = mt
+                BOX_C, BOX_A = _b
+                FOCUS_LOG["per_box"] = [0] * len(BOX_C)
+                keep_boxes(it)
+                with torch.no_grad():
+                    n_in = int(in_boxes(params["means"].data).sum())
+                say(f"[sts] step {it}: focus boxes updated, now {len(BOX_C)} box(es); {n_in:,} splats inside. "
+                    "Focus steps, relocation and solid subjects use them from here on")
     lr_at(it)
     if CHUNKS and (it - 1) % a.chunk_visit == 0:
         if NEXT is None:
@@ -892,25 +1001,15 @@ for it in range(1, a.iters + 1):
                + (" (per box " + "/".join(f"{x:,}" for x in FOCUS_LOG["per_box"]) + ")" if "per_box" in FOCUS_LOG else "")
                if a.focus_share > 0 else ""))
         stats = {kk: 0 for kk in stats}; stats["loss"] = 0.0
+    if a.save_every > 0 and it % a.save_every == 0 and it < a.iters:
+        snap = out / "snapshots" / f"step_{it:06d}"
+        n_alive = write_clip(snap)
+        say(f"[sts] saved step {it:,}: {snap} ({len(params['means']):,} splats, "
+            f"{int(np.mean(n_alive)):,} alive per moment)")
 
 # ---------------------------------------------------------------- export each moment, only the splats alive then
-torch.save({g: v.detach().cpu() for g, v in params.items()}, out / "spacetime.pt")
-counts = []
+counts = write_clip(out)
 P = len(props)
-with torch.no_grad():
-    for k in range(T):
-        alive, means, opac = at_time(float(k), cut=1 / 255)
-        n = int(alive.sum())
-        rows = np.zeros((n, P), np.float32)
-        rows[:, XYZ] = means.cpu().numpy()
-        rows[:, [ix[f"rot_{i}"] for i in range(4)]] = params["quats"][alive].cpu().numpy()
-        rows[:, [ix[f"scale_{i}"] for i in range(3)]] = params["scales"][alive].cpu().numpy()
-        o = opac.clamp(1e-6, 1 - 1e-6)
-        rows[:, ix["opacity"]] = torch.log(o / (1 - o)).cpu().numpy()
-        rows[:, [ix[f"f_dc_{i}"] for i in range(3)]] = params["sh0"][alive][:, 0].cpu().numpy()
-        rows[:, [ix[p] for p in rest]] = params["shN"][alive].transpose(1, 2).reshape(n, -1).cpu().numpy()
-        write_ply(out / "sequence" / f"frame_{k:05d}.ply", props, rows)
-        counts.append(n)
 for d in ("_cam00", "base", "rig_model"):
     if (run / d).exists():
         shutil.copytree(run / d, out / d)
@@ -924,7 +1023,8 @@ size_mb = NG * (P + 5) * 2 / 2**20
 train = {"time_steps": T, "fps": rig["fps"], "base_steps": 3000, "frame_steps": a.iters, "moment_trainer": "spacetime scratch (test)",
          "minutes": round((time.time() - t0) / 60, 1), "splats_total": NG, "alive_per_moment_mean": int(np.mean(counts)),
          "alive_per_moment_max": int(max(counts)), "whole_clip_f16_MB": round(size_mb, 1),
-         "settings": {k: v for k, v in vars(a).items() if k not in ("run", "out")}}
+         "settings": {k: v for k, v in vars(a).items() if k not in ("run", "out")},
+         "focus_box_changes": BOX_HISTORY}
 if a.time_offsets:
     offs = (0.5 * torch.tanh(OFF_RAW)).detach()
     train["camera_time_offsets_moments"] = {c: round(float(v), 4) for c, v in zip(cams, offs - offs.mean())}

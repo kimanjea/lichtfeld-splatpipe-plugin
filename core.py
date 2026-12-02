@@ -14,7 +14,27 @@ from pathlib import Path
 import lichtfeld as lf
 
 HERE = Path(__file__).resolve().parent
-SETTINGS = HERE / "settings.json"
+
+
+def _settings_file():
+    """SplatPipe's tool settings live in LichtFeld's durable per-plugin data folder, not the plugin folder: a
+    marketplace update replaces the plugin folder (keeping only .venv), and LichtFeld keeps its own preferences for
+    this plugin (Load on Startup) in <plugin>/settings.json."""
+    try:
+        d = Path(lf.plugins.data_dir("splatpipe"))
+    except Exception:  # noqa: BLE001  (older LichtFeld without plugins.data_dir)
+        d = Path.home() / ".lichtfeld" / "data" / "plugin_data" / "splatpipe"
+        d.mkdir(parents=True, exist_ok=True)
+    f = d / "settings.json"
+    old = HERE / "settings.json"                   # older versions kept them there: carry them over once
+    if not f.exists() and old.exists():
+        try:
+            prev = json.loads(old.read_text(encoding="utf-8"))
+            keep = {k: v for k, v in prev.items() if k in DEFAULTS and k != "pipeline"}
+            f.write_text(json.dumps(keep, indent=1), encoding="utf-8")
+        except (OSError, ValueError):
+            pass
+    return f
 
 
 def _venv_python():
@@ -36,12 +56,18 @@ DEFAULTS = {
 }
 
 
+SETTINGS = _settings_file()
+
+
 def settings():
     s = dict(DEFAULTS)
     try:
-        s.update({k: v for k, v in json.loads(SETTINGS.read_text(encoding="utf-8")).items() if v not in ("", None)})
+        saved = json.loads(SETTINGS.read_text(encoding="utf-8"))
     except (OSError, ValueError):
-        pass
+        saved = {}
+    s.update({k: v for k, v in saved.items() if k in DEFAULTS and k != "pipeline" and v not in ("", None)})
+    if s["python"] != DEFAULTS["python"] and not Path(s["python"]).exists():
+        s["python"] = DEFAULTS["python"]          # a saved Python that is gone (e.g. a reinstalled plugin's old .venv)
     return s
 
 
@@ -51,7 +77,10 @@ def save_settings(**kw):
         cur = json.loads(SETTINGS.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         pass
-    cur.update({k: v for k, v in kw.items() if k in DEFAULTS})
+    for k, v in kw.items():
+        if k in DEFAULTS and k != "pipeline":
+            v = str(v or "").strip().strip('"')
+            cur[k] = "" if v == DEFAULTS[k] else v   # a default is stored as "", so it follows the plugin if it moves
     SETTINGS.write_text(json.dumps(cur, indent=1), encoding="utf-8")
     _export_tool_env()
     return settings()
@@ -72,6 +101,95 @@ def _host_exe():
     except Exception:  # noqa: BLE001
         pass
     return Path(sys.executable)
+
+
+_MSVC = None
+
+
+def _msvc_env():
+    """Windows: the environment of Visual Studio's x64 C++ compiler (vcvars64), when cl.exe isn't on PATH already.
+    gsplat compiles its CUDA kernels with it the first time it is used. {} when not needed or not found."""
+    global _MSVC
+    if _MSVC is not None:
+        return _MSVC
+    import shutil
+    _MSVC = {}
+    if os.name != "nt" or shutil.which("cl"):
+        return _MSVC
+    no_window = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    vswhere = (Path(os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)"))
+               / "Microsoft Visual Studio" / "Installer" / "vswhere.exe")
+    try:
+        r = subprocess.run([str(vswhere), "-latest", "-products", "*", "-requires",
+                            "Microsoft.VisualStudio.Component.VC.Tools.x86.x64", "-property", "installationPath"],
+                           capture_output=True, text=True, timeout=60, creationflags=no_window)
+        bat = Path(r.stdout.strip().splitlines()[0]) / "VC" / "Auxiliary" / "Build" / "vcvars64.bat"
+        if not bat.exists():
+            return _MSVC
+        # a plain command string: cmd needs its own quoting, which subprocess's list quoting would break
+        r = subprocess.run(f'cmd /s /c ""{bat}" >nul 2>&1 && set"', capture_output=True, text=True, timeout=120,
+                           creationflags=no_window)
+    except (OSError, IndexError, subprocess.SubprocessError):
+        return _MSVC
+    cur = {k.upper(): v for k, v in os.environ.items()}
+    for line in r.stdout.splitlines():
+        k, sep, v = line.partition("=")
+        if sep and k and cur.get(k.upper()) != v:
+            _MSVC[k.upper()] = v
+    if "PATH" in _MSVC and not any((Path(d) / "cl.exe").exists() for d in _MSVC["PATH"].split(os.pathsep) if d):
+        _MSVC = {}
+    return _MSVC
+
+
+def build_env(python=""):
+    """Environment additions for the pipeline's processes, so gsplat can build its CUDA kernels on first use: the
+    Python's own Scripts folder (ninja, which LichtFeld installs into the plugin's .venv) on PATH, and on Windows
+    Visual Studio's compiler environment."""
+    env = dict(_msvc_env())
+    python = python or settings()["python"]
+    extra = []
+    if python:
+        py = Path(python)
+        extra = [str(d) for d in (py.parent, py.parent / "Scripts", py.parent / "bin")
+                 if any((d / n).exists() for n in ("ninja.exe", "ninja"))]
+    if extra:
+        env["PATH"] = os.pathsep.join(extra + [env.get("PATH") or os.environ.get("PATH", "")])
+    if os.name == "nt":
+        # every cl.exe call, including the ones nvcc makes, reads extra options from CL:
+        #  /Zc:preprocessor      CUDA 13's headers (CCCL) stop with an #error under MSVC's traditional preprocessor
+        #  WIN32_LEAN_AND_MEAN   keeps windows.h from pulling in rpcndr.h, whose `#define small char` breaks torch's
+        #                        CUDACachingAllocator.h (a parameter named `small`)
+        cl = os.environ.get("CL", "")
+        for opt in ("/Zc:preprocessor", "/DWIN32_LEAN_AND_MEAN"):
+            if opt not in cl:
+                cl = (cl + " " + opt).strip()
+        env["CL"] = cl
+        libdir = _python_lib_dir(python)
+        if libdir:                       # the linker reads LIB: gsplat's module links against python3XX.lib
+            env["LIB"] = os.pathsep.join([libdir, env.get("LIB") or os.environ.get("LIB", "")]).rstrip(os.pathsep)
+    return env
+
+
+def _python_lib_dir(python):
+    """The folder with python3XX.lib for a (venv) Python on Windows. torch only looks in <base python>/libs; LichtFeld's
+    own Python (vcpkg) keeps it in <vcpkg>/lib, two levels up from tools/python3."""
+    if not python:
+        return ""
+    py = Path(python)
+    homes = [py.parent]
+    for cfg in (py.parent / "pyvenv.cfg", py.parent.parent / "pyvenv.cfg"):
+        try:
+            for line in cfg.read_text(encoding="utf-8").splitlines():
+                k, _, v = line.partition("=")
+                if k.strip() == "home":
+                    homes.insert(0, Path(v.strip()))
+        except OSError:
+            pass
+    for h in homes:
+        for d in (h / "libs", h.parent.parent / "lib", h.parent / "libs"):
+            if any(d.glob("python3[0-9]*.lib")):
+                return str(d)
+    return ""
 
 
 def _export_tool_env():
@@ -127,7 +245,21 @@ def check_setup():
     cm = s["colmap"] or shutil.which("colmap") or ""
     return {"python": py or "(not set)", "python_ok": ok_py, "torch_gsplat_cuda": torch_ok,
             "ffmpeg": ff or "(not found)", "colmap": cm or "(not found)", "runs": s["runs"],
-            "lichtfeld": os.environ.get("SPLATPIPE_LICHTFELD") or "(not found: moments need LichtFeld-Studio)"}
+            "lichtfeld": os.environ.get("SPLATPIPE_LICHTFELD") or "(not found: moments need LichtFeld-Studio)",
+            "compiler": _compiler_line(py)}
+
+
+def _compiler_line(python):
+    """What gsplat's first CUDA build will use: ninja next to the Python, and (Windows) the C++ compiler."""
+    import shutil
+    env = build_env(python)
+    path = env.get("PATH") or os.environ.get("PATH", "")
+    ninja = shutil.which("ninja", path=path)
+    cl = shutil.which("cl", path=path) if os.name == "nt" else (shutil.which("c++", path=path) or "")
+    nvcc = shutil.which("nvcc", path=path)
+    parts = [f"ninja {'ok' if ninja else '(not found)'}", f"C++ compiler {'ok' if cl else '(not found)'}",
+             f"CUDA nvcc {'ok' if nvcc else '(not found)'}"]
+    return ", ".join(parts)
 
 
 def _failure_reason(lines):
@@ -151,17 +283,29 @@ V7_LONG = ["--max-splats", "600000", "--relocate-every", "100", "--opac-reg", "0
            "--motion-weight", "4", "--clock", "--min-life", "1.0", "--footprint-min", "--no-overshoot"]
 
 
+# focus: SplatPipe's fast-motion hybrid. The LichtFeld moments give the still scene; the 4D trainer spends its splats and
+# steps on the user's focus boxes: only splats inside a box move, half of all steps (from step 1) draw only a box,
+# freed splats are sent into the boxes, and the subject inside stays solid. Light (150,000 splats for a short clip)
+# and trained long (30,000 steps). Needs focus boxes.
+FOCUS = ["--move-min", "1.0", "--warm-life", "0.6", "--focus-share", "0.5", "--focus-coarse", "--box-solid",
+         "--box-boost", "2", "--hard-cap"]
+
+
 def recipe(name, seconds, iters=0):
     long_clip = seconds > 5
     base = list(V7_LONG if long_clip else V7_SHORT)
     steps = iters or (80000 if long_clip else 30000)
+    if name == "focus":                  # v8 lean's speed-ups + everything aimed at the focus boxes, full steps
+        steps = iters or (60000 if long_clip else 30000)
+        base += ["--cams-per-step", "4", "--coarse", "0.5", "--ssim-half", *FOCUS,
+                 "--save-every", str(steps // 3)]   # the clip at 1/3 and 2/3 (Play step N); ~1.6 GB each for 2 s
     if name == "v8fast":                 # v8 + 4 cameras per step (TRiGS-style batching), 1/4 of the steps
         steps = iters or steps // 4
         base += ["--cams-per-step", "4"]
     if name == "v8lean":                 # v8 + 4 cameras/step + coarse-to-fine + half-size SSIM, half the pictures
         steps = iters or steps // 8
         base += ["--cams-per-step", "4", "--coarse", "0.5", "--ssim-half"]
-    if name in ("v8", "v8fast", "v8lean"):
+    if name in ("v8", "v8fast", "v8lean", "focus"):
         base += ["--motion-warmup", str(int(0.15 * steps)), "--fast-frames", "4"]
     return base, steps
 
@@ -241,8 +385,8 @@ class Job:
                 flags = 0x08000000 if os.name == "nt" else 0          # CREATE_NO_WINDOW
                 self.proc = subprocess.Popen([str(c) for c in cmd], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                              text=True, encoding="utf-8", errors="replace", creationflags=flags,
-                                             env={**os.environ, "PYTHONIOENCODING": "utf-8", "PYTHONUNBUFFERED": "1",
-                                                  **(self.env or {})})
+                                             env={**os.environ, **build_env(), "PYTHONIOENCODING": "utf-8",
+                                                  "PYTHONUNBUFFERED": "1", **(self.env or {})})
                 for line in self.proc.stdout:
                     line = line.rstrip()
                     log.write(line + "\n")
@@ -361,7 +505,11 @@ def _python_or_error():
 
 
 # ---------------------------------------------------------------- actions
-def train_4d(job_dir, name="", seconds=3.0, recipe_name="v8lean", stages="both", iters=0, scene="", watch_live=True,
+BASE_SPLATS = 200_000                    # the focus recipe's starting splat: every LichtFeld moment trains all of it
+FOCUS_MOMENT_STEPS = 300                 # the focus recipe's LichtFeld steps per moment (the 4D stage does the rest)
+
+
+def train_4d(job_dir, name="", seconds=0.0, recipe_name="v8lean", stages="both", iters=0, scene="", watch_live=True,
              moments_dir="", extra="", focus_boxes="", moment_iters=0, runs_dir=""):
     """Moment-by-moment LichtFeld (headless) -> SplatPipe spacetime trainer, both shown live in External training.
     runs_dir: where the moments and the run go (default: the runs folder; a SplatPipe 4D job passes its own folder)."""
@@ -372,6 +520,11 @@ def train_4d(job_dir, name="", seconds=3.0, recipe_name="v8lean", stages="both",
     job_dir = Path(job_dir)
     if not (job_dir / "rig.json").exists():
         return {"success": False, "error": f"{job_dir} has no rig.json (a SplatPipe multi-camera scene job)"}
+    rig = json.loads((job_dir / "rig.json").read_text())
+    if recipe_name == "focus" and not moment_iters:
+        moment_iters = FOCUS_MOMENT_STEPS
+    if not seconds or float(seconds) <= 0:                     # the whole clip the scene was set up with
+        seconds = float(rig.get("seconds") or 3.0)
     name = name or f"{job_dir.name}_{recipe_name}"
     if not scene:
         # N3DV benchmark clips score on their held-out cam00; the scorer needs the scene name, which the job's
@@ -393,6 +546,10 @@ def train_4d(job_dir, name="", seconds=3.0, recipe_name="v8lean", stages="both",
     if extra and not extra[0].startswith("--"):
         return {"success": False, "error": f"extra must be trainer flags (--name value ...), got {extra[0]!r}"}
     flags = flags + extra
+    if recipe_name == "focus" and not focus_boxes:
+        return {"success": False, "error": "the focus recipe trains inside your focus boxes and there are none: "
+                                           "Focus box > Show guide > Add box > fit it > Save boxes, or pick the "
+                                           "v8 lean recipe"}
     if focus_boxes:
         # user-drawn focus boxes (save_focus_boxes): focus steps render them, relocation favours them
         if not Path(focus_boxes).exists():
@@ -401,6 +558,15 @@ def train_4d(job_dir, name="", seconds=3.0, recipe_name="v8lean", stages="both",
         if "--focus-share" not in flags:
             flags = flags + ["--focus-share", "0.5"]
     plan = []
+    want = round(float(seconds) * float(rig.get("fps") or 30))
+    try:
+        have = json.loads((moments / "rig.json").read_text()).get("steps") if (moments / "sequence" / "train.json").exists() else None
+    except (OSError, ValueError):
+        have = None
+    if stages == "both" and have == want:
+        stages = "spacetime"                     # these moments are already trained for this clip: reuse them
+    if recipe_name == "focus" and stages in ("both", "moments") and base_count(job_dir) > BASE_SPLATS:
+        plan.append(("trim starting splat", [py, "-I", pipe / "trim_base.py", job_dir, "--keep", BASE_SPLATS]))
     if stages in ("both", "moments"):
         plan.append(("LichtFeld moments", [py, pipe / "lfs_4d.py", job_dir, moments, "--seconds", seconds,
                                            "--config", pipe / "lfs_moment_config_A.json", "--gentle",
@@ -535,6 +701,14 @@ def clear_guide():
 
 
 def focus_guide(job_dir="", source="auto", moments=""):
+    """Show a guide to draw focus boxes on (see _show_guide), with the scene's saved boxes back in place."""
+    r = _show_guide(job_dir, source, moments)
+    if r.get("success") and job_dir:
+        r["boxes_restored"] = restore_focus_boxes(job_dir)
+    return r
+
+
+def _show_guide(job_dir="", source="auto", moments=""):
     """Show a guide to draw focus boxes on, in the same coordinates training uses:
       points  the scene's camera-solve point cloud (exists right after the camera solve; light and quick)
       base    the scene's starting splat (base/base.ply)
@@ -570,15 +744,17 @@ def focus_guide(job_dir="", source="auto", moments=""):
             _GUIDE["what"] = "a trained moment (the clip's middle frame)"
         return r
     if source == "base":
-        lf.load_file(str(base))
-        _FOCUS_REF["name"] = base.stem
-        _GUIDE.update(name=base.stem, what="the starting splat")
+        name = f"{GUIDE_PREFIX}: starting splat ({job.name})"
+        if not _add_ply_guide(base, name):
+            lf.load_file(str(base))
+            name = base.stem
+        _FOCUS_REF["name"] = name
+        _GUIDE.update(name=name, what="the starting splat")
         try:
             _set_guide_stats(_ply_xyz(base))
         except Exception:  # noqa: BLE001
             pass
-        return {"success": True, "guide": "base", "shown": str(base), "node": base.stem,
-                "next": "it loads in a second or two; then Add box"}
+        return {"success": True, "guide": "base", "shown": str(base), "node": name, "next": "Add box"}
     xyz, rgb = _read_points3d(model)
     if len(xyz) == 0:
         return {"success": False, "error": f"the camera solve in {model} has no points"}
@@ -628,6 +804,48 @@ def _set_guide_stats(xyz):
     _GUIDE.update(lo=np.percentile(xyz, 5, 0), hi=np.percentile(xyz, 95, 0), center=np.median(xyz, 0))
 
 
+def _add_ply_guide(path, name):
+    """Add a 3DGS .ply to the scene as a splat node right away (not LichtFeld's background loader, whose finished
+    load removes nodes added meanwhile, such as the focus boxes). False if the file isn't a plain float32 3DGS PLY."""
+    import numpy as np
+    raw = Path(path).read_bytes()
+    end = raw.find(b"end_header\n")
+    if end < 0:
+        return False
+    props, n = [], 0
+    for line in raw[:end].decode("ascii", "replace").splitlines():
+        w = line.split()
+        if w[:1] == ["format"] and w[1] != "binary_little_endian":
+            return False
+        if w[:2] == ["element", "vertex"]:
+            n = int(w[2])
+        elif w[:1] == ["property"]:
+            if w[1] != "float":
+                return False
+            props.append(w[2])
+    ix = {q: i for i, q in enumerate(props)}
+    need = ["x", "y", "z", "f_dc_0", "f_dc_1", "f_dc_2", "opacity"] + [f"scale_{i}" for i in range(3)] + \
+        [f"rot_{i}" for i in range(4)]
+    if not n or any(q not in ix for q in need):
+        return False
+    rows = np.frombuffer(raw, np.float32, n * len(props), end + len(b"end_header\n")).reshape(n, len(props))
+    rest = sorted((q for q in props if q.startswith("f_rest_")), key=lambda q: int(q.split("_")[-1]))
+    k = len(rest) // 3
+
+    def ten(x):
+        return lf.Tensor.from_numpy(np.ascontiguousarray(x, dtype=np.float32))
+    shn = rows[:, [ix[q] for q in rest]].reshape(n, 3, k).transpose(0, 2, 1) if k else np.zeros((n, 0, 3))
+    sc = lf.get_scene()
+    nid = sc.add_splat(name, ten(rows[:, [ix["x"], ix["y"], ix["z"]]]),
+                       ten(rows[:, [ix["f_dc_0"], ix["f_dc_1"], ix["f_dc_2"]]][:, None, :]), ten(shn),
+                       ten(rows[:, [ix[f"scale_{i}"] for i in range(3)]]),
+                       ten(rows[:, [ix[f"rot_{i}"] for i in range(4)]]), ten(rows[:, [ix["opacity"]]]))
+    if nid is None or nid < 0:
+        return False
+    sc.notify_changed()
+    return True
+
+
 def focus_scene(path):
     """Show one moment of a clip to draw focus boxes on: a run/moments folder (its middle frame) or a .ply.
     Adds it to the scene (it loads in the background, a second or two)."""
@@ -642,14 +860,17 @@ def focus_scene(path):
             return {"success": False, "error": f"no sequence/ frames in {path}"}
     if not p.exists():
         return {"success": False, "error": f"{p} not found"}
-    lf.load_file(str(p))
-    _FOCUS_REF["name"] = p.stem
-    _GUIDE.update(name=p.stem, what=f"moment {p.stem}", center=None, lo=None, hi=None)
+    name = f"{GUIDE_PREFIX}: moment {p.stem}"
+    if not _add_ply_guide(p, name):
+        lf.load_file(str(p))
+        name = p.stem
+    _FOCUS_REF["name"] = name
+    _GUIDE.update(name=name, what=f"moment {p.stem}", center=None, lo=None, hi=None)
     try:
         _set_guide_stats(_ply_xyz(p))
     except Exception:  # noqa: BLE001  (box then starts from LichtFeld's bounds)
         pass
-    return {"success": True, "shown": str(p), "node": p.stem,
+    return {"success": True, "shown": str(p), "node": name,
             "next": "add_focus_box, move/resize it, then save_focus_boxes"}
 
 
@@ -675,6 +896,47 @@ def _start_box(sc, ref):
     return (lo + hi) / 2, lo, hi
 
 
+def _mat(m):
+    import numpy as np
+    return np.array(m, np.float64).reshape(4, 4)
+
+
+def _place_box(sc, name, c, axes, to_world):
+    """A focus box in the window: 8 orange dots on its corners and a crop box. c = centre, axes = its 3 half-axes
+    (rows; they may be turned), both in the clip's coordinates; to_world = the guide's transform."""
+    import numpy as np
+    h = np.linalg.norm(axes, axis=1)
+    if not (h > 0).all():
+        return {"success": False, "error": f"{name}: a box side is zero"}
+    sg = np.array([[x, y, z] for x in (-1, 1) for y in (-1, 1) for z in (-1, 1)], np.float64)
+    pts = c + (0.98 * sg) @ axes                                   # the corners: orange dots, easy to spot
+    pts = (to_world @ np.c_[pts, np.ones(len(pts))].T).T[:, :3]
+    n = len(pts)
+
+    def ten(x):
+        return lf.Tensor.from_numpy(np.ascontiguousarray(x, dtype=np.float32))
+    nid = sc.add_splat(name, ten(pts), ten(np.tile([[[1.7, 0.6, -1.7]]], (n, 1, 1))), ten(np.zeros((n, 0, 3))),
+                       ten(np.full((n, 3), np.log(0.01 * h.max() + 1e-6))), ten(np.tile([1.0, 0, 0, 0], (n, 1))),
+                       ten(np.full((n, 1), 4.0)))
+    if nid < 0:
+        return {"success": False, "error": "LichtFeld refused the marker splat"}
+    cb = sc.get_or_create_cropbox_for_splat(nid)
+    node = sc.get_node_by_id(cb)
+    # the crop box's own frame: centred on the box and turned with it, so min/max are just -h/+h
+    R = (axes / h[:, None]).T
+    want = np.eye(4)
+    want[:3, :3], want[:3, 3] = R, c
+    want = to_world @ want
+    parent = sc.get_node_by_id(node.parent_id) if node.parent_id >= 0 else None
+    pw = _mat(parent.world_transform) if parent is not None else np.eye(4)
+    node.set_local_transform(np.ascontiguousarray(np.linalg.inv(pw) @ want, np.float32))
+    d = sc.get_cropbox_data(cb)
+    d.min, d.max = tuple(-h), tuple(h)
+    d.enabled, d.inverse, d.color = False, False, (1.0, 0.55, 0.0)
+    sc.set_cropbox_data(cb, d)
+    return {"success": True}
+
+
 def add_focus_box(size=0.0, center=None, job_dir=""):
     """Add a focus box (marker + crop box) at the middle of the guide (or `center`), `size` = half side, or
     [hx, hy, hz] half sizes per axis (default 15% of the guide's bounds). With nothing shown and a job_dir, shows
@@ -695,28 +957,15 @@ def add_focus_box(size=0.0, center=None, job_dir=""):
     if not h.any():
         h = np.full(3, 0.15 * float(np.max(hi - lo)))
     taken = {n.name for n in _focus_nodes(sc)}
+    if job_dir:                                  # never reuse a saved box's name
+        taken |= {b.get("name", "") for b in _saved_boxes(Path(job_dir) / "focus_boxes.json")}
     k = 1
     while f"{FOCUS_PREFIX}{k}" in taken:
         k += 1
     name = f"{FOCUS_PREFIX}{k}"
-    sg = np.array([[x, y, z] for x in (-1, 1) for y in (-1, 1) for z in (-1, 1)], np.float64)
-    pts = c + 0.98 * h * sg                                      # 8 orange dots on the corners: easy to spot
-    n = len(pts)
-
-    def ten(x):
-        return lf.Tensor.from_numpy(np.ascontiguousarray(x, dtype=np.float32))
-    nid = sc.add_splat(name, ten(pts), ten(np.tile([[[1.7, 0.6, -1.7]]], (n, 1, 1))), ten(np.zeros((n, 0, 3))),
-                       ten(np.full((n, 3), np.log(0.01 * h.max() + 1e-6))), ten(np.tile([1.0, 0, 0, 0], (n, 1))),
-                       ten(np.full((n, 1), 4.0)))
-    if nid < 0:
-        return {"success": False, "error": "LichtFeld refused the marker splat"}
-    cb = sc.get_or_create_cropbox_for_splat(nid)
-    d = sc.get_cropbox_data(cb)
-    # min/max live in the crop box's own frame (LichtFeld centres that frame on the marker): convert the centre
-    cl = np.linalg.inv(np.array(sc.get_node_by_id(cb).world_transform, np.float64)) @ np.append(c, 1.0)
-    d.min, d.max = tuple(cl[:3] - h), tuple(cl[:3] + h)
-    d.enabled, d.inverse, d.color = False, False, (1.0, 0.55, 0.0)
-    sc.set_cropbox_data(cb, d)
+    r = _place_box(sc, name, c, np.diag(h), np.eye(4))
+    if not r.get("success"):
+        return r
     sc.notify_changed()
     return {"success": True, "box": name, "center": c.tolist(), "half_size": h.tolist(),
             "next": f"select '{name}' and move/resize its crop box over the area to focus on"}
@@ -776,6 +1025,24 @@ def trim_base(job_dir, keep=200000):
     return {"success": r.returncode == 0 or "already" in out, "message": out[-400:]}
 
 
+def latest_scene():
+    """The newest multi-camera scene in the runs folder (a folder with rig.json and images/ that Set up scene
+    made), or ""."""
+    runs = Path(settings()["runs"])
+    try:
+        found = [d for d in runs.iterdir() if (d / "rig.json").exists() and (d / "images").is_dir()]
+    except OSError:
+        return ""
+    return str(max(found, key=lambda d: (d / "rig.json").stat().st_mtime)) if found else ""
+
+
+def tools_ready():
+    """True when the Python, ffmpeg and COLMAP are all found (the panel keeps Setup closed then)."""
+    import shutil
+    s = settings()
+    return bool(s["python"]) and Path(s["python"]).exists() and bool(s["ffmpeg"] or shutil.which("ffmpeg"))         and bool(s["colmap"] or shutil.which("colmap"))
+
+
 def base_count(job_dir):
     """How many splats the scene's starting splat has (0 if none yet)."""
     p = Path(job_dir) / "base" / "base.ply"
@@ -791,8 +1058,39 @@ def base_count(job_dir):
     return 0
 
 
+def _saved_boxes(path):
+    try:
+        return list(json.loads(Path(path).read_text(encoding="utf-8")).get("boxes", []))
+    except (OSError, ValueError, AttributeError):
+        return []
+
+
+def restore_focus_boxes(job_dir):
+    """Put the scene's saved focus boxes back into the window (those not there already), so what you see is what
+    is saved: Save boxes then writes exactly the boxes on screen. Returns the names placed."""
+    import numpy as np
+    saved = _saved_boxes(Path(job_dir) / "focus_boxes.json") if job_dir else []
+    sc = lf.get_scene()
+    have = {n.name for n in _focus_nodes(sc)}
+    ref = _reference_node(sc)
+    to_world = _mat(ref.world_transform) if ref is not None else np.eye(4)
+    placed = []
+    for b in saved:
+        name = b.get("name") or ""
+        if not name.startswith(FOCUS_PREFIX) or name in have:
+            continue
+        r = _place_box(sc, name, np.array(b["center"], np.float64), np.array(b["axes"], np.float64), to_world)
+        if r.get("success"):
+            placed.append(name)
+    if placed:
+        sc.notify_changed()
+    return placed
+
+
 def save_focus_boxes(out=""):
-    """Write every 'Focus N' crop box as an oriented box (centre + 3 half-axes) in the clip's coordinates."""
+    """Write every 'Focus N' crop box in the scene as an oriented box (centre + 3 half-axes) in the clip's
+    coordinates: exactly the boxes on screen (Show scene puts the saved ones back first). A running 4D training
+    picks up the new file within 100 steps."""
     import numpy as np
     sc = lf.get_scene()
     ref = _reference_node(sc)
@@ -813,7 +1111,9 @@ def save_focus_boxes(out=""):
         boxes.append({"name": n.name, "center": ctr[:3].tolist(), "axes": axes})
     path = Path(out) if out else Path(settings()["runs"]) / "focus_boxes.json"
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps({"boxes": boxes, "reference": ref.name if ref is not None else ""}, indent=1))
+    tmp = path.with_suffix(".tmp")               # written whole, then swapped in: a running training never reads half
+    tmp.write_text(json.dumps({"boxes": boxes, "reference": ref.name if ref is not None else ""}, indent=1))
+    os.replace(tmp, path)
     return {"success": True, "file": str(path), "boxes": [b["name"] for b in boxes]}
 
 
@@ -835,7 +1135,7 @@ def open_dataset(path, output=""):
 
 
 def prepare_4d(videos, out="", walkaround="", seconds=3.0, fps=30.0, start=0.0, width=1280, held_out="", sync="auto",
-               base_steps=7000, then_recipe=""):
+               base_steps=7000, then_recipe="", event_times=""):
     """Scene setup from 1-30 camera videos: sync, extract, camera solve, starting splat (trained in the LichtFeld
     window, watchable). then_recipe (v8 / v7): start train_4d on the result when it succeeds."""
     _py, _err = _python_or_error()
@@ -855,6 +1155,11 @@ def prepare_4d(videos, out="", walkaround="", seconds=3.0, fps=30.0, start=0.0, 
         script = "prepare_4d.py"
         args = [videos, out, "--seconds", seconds, "--fps", fps, "--start", start, "--width", width, "--sync", sync,
                 "--base-steps", base_steps]
+        if sync == "events" and not str(event_times).strip():
+            return {"success": False, "error": "Sync = event times needs the time of the clap (or flash) in every "
+                                               "video, e.g. cam01=2.40,cam02=3.15"}
+        if str(event_times).strip():
+            args += ["--event-times", str(event_times)]
         if walkaround:
             args += ["--walkaround", walkaround]
         if held_out:

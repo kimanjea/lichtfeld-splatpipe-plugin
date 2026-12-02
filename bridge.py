@@ -60,22 +60,27 @@ def write_beacon():
 
 
 def results_dir():
-    """The SplatPipe app's results folder (ComfyUI/output/splatpipe): the setting, else what the SplatPipe nodes
-    reported, else the usual install places."""
+    """The SplatPipe app's results folder: the setting, else what the SplatPipe app reported (comfyui.json, kept
+    under that name for older installs), else the app's own setting and install folder (<root>/Results), else an
+    earlier ComfyUI's output/splatpipe."""
     s = core.settings().get("splatpipe_results", "")
     cands = [s] if s else []
     comfy = _read_json(shared_dir() / "comfyui.json") or {}
     if comfy.get("output"):
         cands.append(comfy["output"])
     app = _read_json(shared_dir() / "settings.json") or {}
+    if app.get("output"):
+        cands.append(app["output"])
     roots = [app.get("comfy_dir")] if app.get("comfy_dir") else []
     if os.name == "nt":
         root = Path(app.get("root") or "C:/SplatPipe")
+        cands.append(root / "Results")
         roots += [root / "ComfyUI_windows_portable", "C:/ComfyUI_windows_portable",
                   Path.home() / "ComfyUI_windows_portable", Path.home() / "Downloads" / "ComfyUI_windows_portable"]
         cands += [Path(r) / "ComfyUI" / "output" / "splatpipe" for r in roots]
     else:
         root = Path(app.get("root") or Path.home() / "SplatPipe")
+        cands.append(root / "Results")
         roots += [root / "ComfyUI", Path.home() / "ComfyUI"]
         cands += [Path(r) / "output" / "splatpipe" for r in roots]
     for c in cands:

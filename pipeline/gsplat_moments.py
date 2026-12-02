@@ -17,6 +17,7 @@ import importlib.util
 import json
 import math
 import re
+import os
 import sys
 import time
 from pathlib import Path
@@ -36,8 +37,27 @@ def load_gsplat():
         mod = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(mod)
         sys.modules["gsplat.csrc"] = mod
+    elif os.name == "nt":
+        _msvc_safe_gsplat_build()
     from gsplat import rasterization
     return rasterization
+
+
+def _msvc_safe_gsplat_build():
+    """gsplat compiles its CUDA module on first import with GCC options (-Wno-attributes) that MSVC's cl.exe rejects
+    ('D8021 invalid numeric argument'). Drop them: gsplat's build calls torch's _jit_compile, which it imports from
+    torch when it loads, so wrap it before gsplat is imported. The plugin's job environment supplies the compiler."""
+    import torch.utils.cpp_extension as ce
+    if getattr(ce._jit_compile, "_splatpipe", False):
+        return
+    orig = ce._jit_compile
+
+    def _jit_compile(name, sources, extra_cflags, *a, **k):
+        extra_cflags = [f for f in (extra_cflags or []) if f != "-Wno-attributes"]
+        return orig(name, sources, extra_cflags, *a, **k)
+
+    _jit_compile._splatpipe = True
+    ce._jit_compile = _jit_compile
 
 
 def read_ply(path):

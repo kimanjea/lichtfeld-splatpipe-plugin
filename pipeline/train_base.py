@@ -56,14 +56,12 @@ for attempt in range(30):
 m.tool("runtime_job_wait", job_id="import.dataset", until="inactive", timeout_ms=600000)
 loaded = len(m.tool("camera_list")["cameras"])
 if loaded < placed:
-    m.tool("editor_run", code="import lichtfeld as lf\nlf.new_project(discard_changes=True)\nprint('ok')",
-           wait_for_completion=True, timeout_ms=60000)
+    m.run_python("import lichtfeld as lf\nlf.new_project(discard_changes=True)\nprint('ok')")
     raise SystemExit(f"[base] LichtFeld loaded {loaded} of the {placed} placed cameras (see its log: invalid pose / "
                      f"focal?); stopped")
 say(f"LichtFeld loaded {loaded} cameras ({total - placed} unplaced pictures of {total} left out)" if placed < total
     else f"LichtFeld loaded all {loaded} cameras")
-m.tool("editor_run", code=f"import lichtfeld as lf\nlf.optimization_params().set_scaled_iterations({a.steps})\nprint('ok')",
-       wait_for_completion=True, timeout_ms=60000)
+m.run_python(f"import lichtfeld as lf\nlf.optimization_params().set_scaled_iterations({a.steps})\nprint('ok')")
 m.tool("training_params_set", values={"max_cap": a.max_splats})
 m.tool("training_start")
 last = -1
@@ -85,6 +83,15 @@ for _ in range(300):
         if base.stat().st_size == sz:
             break
     time.sleep(1)
-m.tool("editor_run", code="import lichtfeld as lf\nlf.new_project(discard_changes=True, stop_training=True)\nprint('ok')",
-       wait_for_completion=True, timeout_ms=60000)
+# LichtFeld shows a "Training Complete" dialog when training ends; close it (OK) so the window is left as it was
+for _ in range(15):
+    try:
+        md = m.tool("ui_modal_get")
+    except Exception:  # noqa: BLE001  (older LichtFeld without the modal tools)
+        break
+    if md.get("open") and md.get("title") == "Training Complete":
+        m.tool("ui_modal_press", label="OK")
+        break
+    time.sleep(1)
+m.run_python("import lichtfeld as lf\nlf.new_project(discard_changes=True, stop_training=True)\nprint('ok')")
 say(f"DONE in {(time.time() - T0) / 60:.1f} min: {base}")

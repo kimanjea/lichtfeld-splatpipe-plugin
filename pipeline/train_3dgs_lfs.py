@@ -61,8 +61,7 @@ for attempt in range(30):
 m.tool("runtime_job_wait", job_id="import.dataset", until="inactive", timeout_ms=1800000)
 loaded = len(m.tool("camera_list")["cameras"])
 say(f"LichtFeld loaded {loaded} of {total} pictures" + ("" if a.no_eval else " (every 8th held out for scoring)"))
-m.tool("editor_run", code=f"import lichtfeld as lf\nlf.optimization_params().set_scaled_iterations({a.steps})",
-       wait_for_completion=True, timeout_ms=60000)
+m.run_python(f"import lichtfeld as lf\nlf.optimization_params().set_scaled_iterations({a.steps})")
 m.tool("training_params_set", values={"enable_eval": not a.no_eval})
 m.tool("training_start")
 say(f"training started: {a.steps:,} steps; watch it in the LichtFeld window")

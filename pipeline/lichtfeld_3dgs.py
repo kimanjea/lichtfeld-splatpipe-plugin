@@ -170,8 +170,7 @@ except Exception as e:  # noqa: BLE001
 if loaded == 0:
     fail("LichtFeld loaded no cameras from this dataset; see LichtFeld's log for the reason.")
 try:
-    m.tool("editor_run", code=f"import lichtfeld as lf\nlf.optimization_params().set_scaled_iterations({a.steps})",
-           wait_for_completion=True, timeout_ms=60000)
+    m.run_python(f"import lichtfeld as lf\nlf.optimization_params().set_scaled_iterations({a.steps})")
     m.tool("training_params_set", values={"enable_eval": not a.no_eval})
 except RuntimeError as e:
     say(f"could not set the training options ({str(e)[:200]}); LichtFeld's own settings stay")
