@@ -234,10 +234,11 @@ if a.init_warm:
     # hybrid (v6): start like the website clip, from a LichtFeld moment-by-moment clip. Still splats sit at their
     # average place, alive the whole clip; splats that stray more than 2x their own size are copied every
     # --warm-slice moments, each alive around its moment and moving as the clip did there.
-    wf = sorted((Path(a.init_warm) / "sequence_packable").glob("frame_*.ply"))[:T]
+    wf = (sorted((Path(a.init_warm) / "sequence_packable").glob("frame_*.ply"))
+          or sorted((Path(a.init_warm) / "sequence").glob("frame_*.ply")))[:T]
     wprops, _ = read_ply(wf[0])
     wix = {p: i for i, p in enumerate(wprops)}
-    if set(wprops) != set(props):
+    if not set(props) <= set(wprops):  # LichtFeld's own layout adds normals; fields are read by name
         sys.exit("the warm-start clip's splats have different properties from the base")
     # one moment at a time (300 moments of 500k splats would be ~35 GB at once): positions of every moment, full
     # rows only for the middle moment and, for moving splats, the slice moments
@@ -1037,3 +1038,4 @@ if LV is not None:
     LV.finish("completed", iteration=a.iters)
 say(f"[sts] DONE {NG:,} splats for the whole clip ({size_mb:.1f} MB at 16-bit before compression), "
     f"{int(np.mean(counts)):,} alive per moment; {train['minutes']} min")
+say(f"[sts] saved to {(out / 'sequence').resolve()}")

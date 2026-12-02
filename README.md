@@ -147,9 +147,9 @@ Footage: Neural 3D Video dataset, Meta Reality Labs Research (Li et al., CVPR 20
 
 ## Train a 4DGS, step by step
 
-Open **4D: moving splat from camera videos** in the **SplatPipe** tab. There are three steps, each with one button.
-Every row says what to do and what you should see. If you see something else, the message under **Train 4D** says
-why; see [When something fails](#when-something-fails).
+Open **4D: moving splat from camera videos** in the **SplatPipe** tab. There are four steps, top to bottom.
+Every row says what to do and what you should see. If you see something else, the message at the bottom of the 4D
+section says why; see [When something fails](#when-something-fails).
 
 **What you need:** a folder with one video per camera, all filming the same moment (`cam01.mp4`, `cam02.mp4`, ...),
 and nothing else in it. With 1 to 5 cameras, also film a slow walk around the still scene with one camera (the
@@ -167,7 +167,7 @@ unzip it, and move `poses_bounds.npy` out so only the `camNN.mp4` videos are lef
 | **Camera videos > Browse**, pick the camera folder | The folder's path |
 | **Walkaround video > Browse** (only with 1 to 5 cameras) | The video's path |
 | **Clip length**: 3 for a first try. **Start at**: where the clip starts in the videos | |
-| Press **Set up scene** | `Setting up: watch the job below ...`. Under **Jobs**: `prepare 4D <folder> (3 s) [running]`. Above the buttons: `Scene: <folder>_scene`. |
+| Press **Set up scene** | `Setting up: watch the job below ...`. Under **Jobs**: `prepare 4D <folder> (3 s) [running]`. Above the buttons: `Scene: <folder>_<start>-<end>s`, e.g. `flame_steak_0-3s`: each stretch of the videos gets its own scene. |
 | Wait | The job's last line goes through the sync, the frames and the camera solve. Then the still scene trains in the viewport. The job says `[done]`. |
 | Press **Open sync check** | Every camera at the same moment. The person should be in the same pose in every picture. |
 | Poses differ? Type **Clap times** (when one clap happens in each video, e.g. `cam01=2.40,cam02=3.15`) and press **Set up scene** again | A new setup, lined up on the clap |
@@ -192,7 +192,7 @@ and save again.
 | Press **Train 4D** | `Training: watch the job below and the External training tab.` Under **Jobs**: `4DGS <scene>_focus (focus, 3 s) [running]` |
 | Open the **External training** tab | First the moments: each moment of the clip trains in turn in this window (about 5 minutes for 3 seconds). The job's bar says `LichtFeld moments`. |
 | Wait | The bar switches to `spacetime training`, and External training shows the moving splat flipping through the clip. The first time, gsplat builds its CUDA kernels first (a few minutes at 0%). |
-| Wait for `[done]` | |
+| Wait for `[done]` | Under the job: `Saved to <runs>\<scene>_focus\sequence`, the folder with one PLY per frame |
 
 **Train 4D** trains the whole clip with SplatPipe's **focus** recipe: the still scene comes from the LichtFeld
 moments, and the 4D trainer spends its splats and 30,000 steps on your boxes. It stays light, at most 150,000 splats.
@@ -214,11 +214,18 @@ spare ones there; it doesn't get the head start the first boxes get.
 
 ### 4. Watch the result
 
+**4. Watch** shows `Latest: <folder>`, the newest trained clip. It reads the runs folder, so it stays after
+**Clear finished** or a restart of LichtFeld.
+
 | Do | You'll see |
 |---|---|
-| Press **Play result** on the finished job | `Playing in the sequencer ...`. The clip in the sequencer at the bottom: press play, orbit, zoom. |
-| Press **Play step 10,000** or **Play step 20,000** | The clip as it was at that step, to compare with the result |
-| Press **Render pan** | A pan video from the current view. **Open video** plays it. |
+| Press **Play latest** | `Playing in the sequencer ...`. The clip in the sequencer at the bottom: press play, orbit, zoom. |
+| Press **Load sequence**, pick a trained run's folder (or its `sequence` folder) and press Select | `Playing <folder> in the sequencer.` Use this for an older clip. |
+| Press **Load sequence** and pick `snapshots\step_010000` (or `step_020000`) inside a run | The clip as it was at that step, to compare with the result |
+| Press **Open folder** or **Copy path** | The clip's folder (one PLY per frame) in Explorer, or its path on the clipboard, for your next steps |
+
+While the finished job is still in **Jobs**, its own buttons do the same: **Play result**, **Play step 10,000** /
+**Play step 20,000**, and **Render pan** (a pan video from the current view; **Open video** plays it).
 
 ## 4D: what it does
 
@@ -372,7 +379,7 @@ in the job's log.
 | `SplatPipe panel error: ...` | the panel caught an internal error; the traceback is in LichtFeld's log (`%USERPROFILE%\.lichtfeld\logs`) |
 
 Only one job uses the GPU at a time; the others wait in the list. **Stop** ends a job, and **Clear finished** tidies
-the list (logs stay on disk).
+the list (logs and trained clips stay on disk; **4. Watch** still finds them).
 
 ## Automation (MCP)
 

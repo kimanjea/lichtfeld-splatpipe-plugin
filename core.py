@@ -5,6 +5,7 @@ import json
 import os
 import re
 import shlex
+import shutil
 import subprocess
 import threading
 import time
@@ -298,7 +299,9 @@ def recipe(name, seconds, iters=0):
     if name == "focus":                  # v8 lean's speed-ups + everything aimed at the focus boxes, full steps
         steps = iters or (60000 if long_clip else 30000)
         base += ["--cams-per-step", "4", "--coarse", "0.5", "--ssim-half", *FOCUS,
-                 "--save-every", str(steps // 3)]   # the clip at 1/3 and 2/3 (Play step N); ~1.6 GB each for 2 s
+                 # the clip at 1/3 and 2/3 (Play step N); ~1.6 GB each for 2 s. Rounded up: 40,000 // 3 would also
+                 # save a third copy at step 39,999, a duplicate of the final clip
+                 "--save-every", str(-(-steps // 3))]
     if name == "v8fast":                 # v8 + 4 cameras per step (TRiGS-style batching), 1/4 of the steps
         steps = iters or steps // 4
         base += ["--cams-per-step", "4"]
@@ -385,6 +388,7 @@ class Job:
                 flags = 0x08000000 if os.name == "nt" else 0          # CREATE_NO_WINDOW
                 self.proc = subprocess.Popen([str(c) for c in cmd], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                              text=True, encoding="utf-8", errors="replace", creationflags=flags,
+                                             start_new_session=os.name != "nt",
                                              env={**os.environ, **build_env(), "PYTHONIOENCODING": "utf-8",
                                                   "PYTHONUNBUFFERED": "1", **(self.env or {})})
                 for line in self.proc.stdout:
@@ -414,15 +418,30 @@ class Job:
         lf.ui.request_redraw()
 
     def stop(self):
+        """Stop now: the stage's whole process tree (COLMAP, ffmpeg, trainers it started), and any training it
+        was running in this window."""
         self.cancel = True
         if self.proc and self.proc.poll() is None:
-            self.proc.terminate()
+            if os.name == "nt":
+                subprocess.run(["taskkill", "/F", "/T", "/PID", str(self.proc.pid)], capture_output=True,
+                               creationflags=0x08000000)
+            else:
+                try:
+                    os.killpg(self.proc.pid, 15)
+                except OSError:
+                    self.proc.terminate()
+        if self.state == "running" and self.stage in ("scene setup", "LichtFeld moments"):
+            try:
+                lf.stop_training()
+            except Exception:  # noqa: BLE001
+                pass
 
     def info(self):
         return {"id": self.id, "title": self.title, "state": self.state, "stage": self.stage,
                 "progress": round(self.progress, 4), "detail": self.detail, "log": str(self.log_path),
                 "minutes": round(((self.ended or time.time()) - self.started) / 60, 1),
-                "stages": [n for n, _ in self.stages], "last_lines": list(self.lines)[-8:]}
+                "stages": [n for n, _ in self.stages], "last_lines": list(self.lines)[-8:],
+                **({"sequence": self.sequence} if getattr(self, "sequence", "") else {})}
 
 
 JOBS = _STATE.JOBS
@@ -510,8 +529,10 @@ FOCUS_MOMENT_STEPS = 300                 # the focus recipe's LichtFeld steps pe
 
 
 def train_4d(job_dir, name="", seconds=0.0, recipe_name="v8lean", stages="both", iters=0, scene="", watch_live=True,
-             moments_dir="", extra="", focus_boxes="", moment_iters=0, runs_dir=""):
+             moments_dir="", extra="", focus_boxes="", moment_iters=0, runs_dir="", drop_moments=False):
     """Moment-by-moment LichtFeld (headless) -> SplatPipe spacetime trainer, both shown live in External training.
+    drop_moments: delete the moments folder (~100 MB per moment) once the clip is trained, to fit long clips on a
+    drive (a re-train then trains the moments again).
     runs_dir: where the moments and the run go (default: the runs folder; a SplatPipe 4D job passes its own folder)."""
     _py, _err = _python_or_error()
     if _err:
@@ -563,10 +584,12 @@ def train_4d(job_dir, name="", seconds=0.0, recipe_name="v8lean", stages="both",
         have = json.loads((moments / "rig.json").read_text()).get("steps") if (moments / "sequence" / "train.json").exists() else None
     except (OSError, ValueError):
         have = None
-    if stages == "both" and have == want:
+    retrim = recipe_name == "focus" and _trim_needed(job_dir, focus_boxes)
+    if stages == "both" and have == want and not retrim:
         stages = "spacetime"                     # these moments are already trained for this clip: reuse them
-    if recipe_name == "focus" and stages in ("both", "moments") and base_count(job_dir) > BASE_SPLATS:
-        plan.append(("trim starting splat", [py, "-I", pipe / "trim_base.py", job_dir, "--keep", BASE_SPLATS]))
+    if retrim and stages in ("both", "moments"):
+        plan.append(("trim starting splat", [py, "-I", pipe / "trim_base.py", job_dir, "--keep", BASE_SPLATS,
+                                             "--boxes", focus_boxes]))
     if stages in ("both", "moments"):
         plan.append(("LichtFeld moments", [py, pipe / "lfs_4d.py", job_dir, moments, "--seconds", seconds,
                                            "--config", pipe / "lfs_moment_config_A.json", "--gentle",
@@ -586,6 +609,15 @@ def train_4d(job_dir, name="", seconds=0.0, recipe_name="v8lean", stages="both",
                    else "spacetime 4D: " + name)
     job.on_stage = follow
     job.run_dir = str(out)
+    # where the finished clip is (one PLY per frame): shown on the finished job, in its MCP info and in the log
+    job.sequence = str((out if stages in ("both", "spacetime") else moments) / "sequence")
+
+    def saved(j):
+        j.detail = f"Saved to {j.sequence}"
+        if drop_moments and stages in ("both", "spacetime") and (out / "sequence" / "train.json").exists():
+            shutil.rmtree(moments, ignore_errors=True)
+            j.detail += " (moments deleted)"
+    job.on_done = saved
     JOBS.append(job.start())
     return {"success": True, "job": job.id, "moments": str(moments), "out": str(out), "stages": [n for n, _ in plan],
             "watch": "External training connects automatically when each stage starts" if watch_live else "off"}
@@ -610,11 +642,26 @@ def run_script(script, args=(), title="", watch_label=""):
     return {"success": True, "job": job.id}
 
 
+def trained_sequences(runs_dir=""):
+    """Finished moving splats in the runs folder, newest first: the sequence/ folder (one PLY per frame) of every
+    finished run, motion-trained or frame by frame. Read from disk, so they are found again after Clear finished or a
+    restart."""
+    runs = Path(runs_dir or settings()["runs"])
+    # every trainer writes sequence/train.json last: the spacetime trainer, the frame-by-frame LichtFeld moments
+    # (lfs_4d.py) and merge_clips.py
+    try:
+        found = [d / "sequence" for d in runs.iterdir() if (d / "sequence" / "train.json").exists()]
+    except OSError:
+        return []
+    return [str(p) for p in sorted(found, key=lambda p: (p / "train.json").stat().st_mtime, reverse=True)]
+
+
 def load_sequence(folder, fps=30.0):
     folder = Path(folder)
     seq = folder / "sequence" if (folder / "sequence").is_dir() else folder
     if not any(seq.glob("*.ply")):
-        return {"success": False, "error": f"no .ply frames in {seq}"}
+        return {"success": False, "error": f"no clip in {seq}: pick a trained run's folder, its sequence folder, "
+                                           "or a snapshot (snapshots/step_...)"}
     try:
         r = lf.mcp.call_tool("sequencer.load_ply_sequence", {"directory": str(seq), "fps": float(fps)})
         return {"success": True, "directory": str(seq), "result": r}
@@ -1043,6 +1090,19 @@ def tools_ready():
     return bool(s["python"]) and Path(s["python"]).exists() and bool(s["ffmpeg"] or shutil.which("ffmpeg"))         and bool(s["colmap"] or shutil.which("colmap"))
 
 
+def _trim_needed(job_dir, focus_boxes):
+    """The focus recipe trims the starting splat to BASE_SPLATS, keeping everything inside the boxes: needed when it
+    is bigger, or when it was trimmed for other boxes (then the moments are retrained from the new trim too)."""
+    folder = Path(job_dir) / "base"
+    if base_count(job_dir) <= BASE_SPLATS and not any(folder.glob("base_*.ply")):
+        return False
+    try:
+        boxes = json.loads(Path(focus_boxes).read_text()).get("boxes", [])
+        return json.loads((folder / "trim.json").read_text()) != {"keep": BASE_SPLATS, "boxes": boxes}
+    except (OSError, ValueError):
+        return True
+
+
 def base_count(job_dir):
     """How many splats the scene's starting splat has (0 if none yet)."""
     p = Path(job_dir) / "base" / "base.ply"
@@ -1145,7 +1205,9 @@ def prepare_4d(videos, out="", walkaround="", seconds=3.0, fps=30.0, start=0.0, 
     videos = Path(videos)
     if not videos.is_dir():
         return {"success": False, "error": f"{videos} is not a folder of videos"}
-    out = Path(out) if out else Path(s["runs"]) / f"{videos.name}_scene"
+    # one scene per stretch of the videos (e.g. flame_steak_4-5.5s): a new clip length or start never overwrites
+    # another scene, its boxes or its results
+    out = Path(out) if out else Path(s["runs"]) / f"{videos.name}_{float(start):g}-{float(start) + float(seconds):g}s"
     if (videos / "intri.yml").exists() and (videos / "images").is_dir():
         # an already calibrated, frame-synced capture (EasyMocap / ENeRF): no sync or camera solve needed
         script = "import_calibrated.py"

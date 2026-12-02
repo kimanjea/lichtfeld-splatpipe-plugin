@@ -81,7 +81,8 @@ def psnr(x, y):
 
 
 def lf_ply(k):
-    return Path(a.moments) / "sequence_packable" / f"frame_{k:05d}.ply"
+    old = Path(a.moments) / "sequence_packable" / f"frame_{k:05d}.ply"  # clips made before 2026-12-02
+    return old if old.exists() else Path(a.moments) / "sequence" / f"frame_{k:05d}.ply"
 
 
 def st_ply(k):

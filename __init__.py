@@ -17,6 +17,7 @@ Panel: SplatPipe (main panel tab). MCP: every action is a plugin capability, cal
   splatpipe.watch          {label? | session?}   connect External training to a live SplatPipe session
   splatpipe.sessions       {}                    live training sessions LichtFeld can show
   splatpipe.load_sequence  {folder, fps?}        play a trained clip (its sequence/ PLYs) in the sequencer
+  splatpipe.sequences      {}                    trained clips' sequence folders on disk, newest first
   splatpipe.export_web     {run, scene_from, out_dir, name, sh?}   F4ST web clip
   splatpipe.run_script     {script, args?, title?, watch_label?}   any pipeline script as a job
   splatpipe.open_dataset   {path, output?}       3DGS: open a posed dataset for native (watchable) training
@@ -65,10 +66,11 @@ def on_load():
                                               a.get("recipe", "v8lean"), a.get("stages", "both"), int(a.get("iters", 0)),
                                               a.get("scene", ""), bool(a.get("watch", True)),
                                               a.get("moments", ""), a.get("extra", ""), a.get("focus_boxes", ""),
-                                              int(a.get("moment_iters", 0))),
+                                              int(a.get("moment_iters", 0)), runs_dir="",
+                                              drop_moments=bool(a.get("drop_moments", False))),
          "Train a spacetime 4DGS: LichtFeld moments then the SplatPipe spacetime trainer, shown live",
          {"job_dir": S, "name": S, "seconds": N, "recipe": S, "stages": S, "iters": N, "scene": S, "watch": B,
-          "moments": S, "extra": S, "focus_boxes": S, "moment_iters": N},
+          "moments": S, "extra": S, "focus_boxes": S, "moment_iters": N, "drop_moments": B},
          ["job_dir"])
     _cap("focus_scene", lambda a: core.focus_scene(a["path"]),
          "Show one moment of a clip (run/moments folder or .ply) to draw focus boxes on (replaces the scene)",
@@ -119,6 +121,8 @@ def on_load():
         "Live training sessions LichtFeld can show")
     _cap("load_sequence", lambda a: core.load_sequence(a["folder"], float(a.get("fps", 30))),
          "Play a trained clip's PLY frames in the sequencer", {"folder": S, "fps": N}, ["folder"])
+    _cap("sequences", lambda a: {"success": True, "sequences": core.trained_sequences()},
+         "Trained 4D clips (sequence folders, one PLY per frame) in the runs folder, newest first")
     _cap("export_web", lambda a: core.export_web(a["run"], a["scene_from"], a["out_dir"], a["name"], int(a.get("sh", 3))),
          "Export a spacetime run as an F4ST web clip", {"run": S, "scene_from": S, "out_dir": S, "name": S, "sh": N},
          ["run", "scene_from", "out_dir", "name"])

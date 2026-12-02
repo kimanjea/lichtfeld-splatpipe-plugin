@@ -40,6 +40,11 @@ TIPS = {
     "Train 4D": "Train the moving splat: the whole clip, concentrated in your boxes. Watch it in External training.",
     "Stop": "Stop this job.",
     "Play result": "Play the finished moving splat in the sequencer.",
+    "Play latest": "Play the newest trained clip in the sequencer.",
+    "Load sequence": "Pick any trained clip and play it in the sequencer: a run folder, its sequence folder, or a "
+                     "snapshot (snapshots/step_...).",
+    "Open folder": "Open the newest clip's folder: one PLY per frame.",
+    "Copy path": "Copy the newest clip's folder path, for your next steps.",
     "Play step": "Play the clip as it was at that step of training.",
     "Render pan": "A pan video of the finished splat, starting from the current view.",
     "Open video": "Play the pan video.",
@@ -135,6 +140,7 @@ class SplatPipePanel(lf.ui.Panel):
         self.videos, self.walk, self.clap = "", "", ""
         self.prep_seconds, self.prep_start = 3.0, 0.0
         self.scene = core.latest_scene()
+        self.seqs, self._seqs_at = [], 0.0       # trained clips on disk, newest first (re-read every 5 s)
         self._open = {}                # section label -> open/closed (kept when the panel is rebuilt)
         self._gen = 0                  # panel build number: a new one rebuilds the panel in order
         self._shape = None             # the controls drawn last frame, in order
@@ -392,6 +398,30 @@ class SplatPipePanel(lf.ui.Panel):
                 self._act(core.train_4d, self.scene, f"{core.Path(self.scene).name}_focus", 0, "focus",
                           focus_boxes=str(core.Path(self.scene) / "focus_boxes.json"),
                           ok="Training: watch the job below and the External training tab.")
+
+        # 4. watch: found on disk, so it is still here after Clear finished or a restart
+        ui.separator()
+        ui.label("4. Watch")
+        if time.time() - self._seqs_at > 5:
+            self.seqs, self._seqs_at = core.trained_sequences(), time.time()
+        latest = self.seqs[0] if self.seqs else ""
+        if latest:
+            ui.text_wrapped(f"Latest: {latest}")
+        else:
+            ui.text_disabled("No trained clip yet. When Train 4D is done, it shows here.")
+        with ui.row() as row:
+            if latest and row.button("Play latest"):
+                self._act(core.load_sequence, latest, ok="Playing in the sequencer: press play, orbit, zoom.")
+            if row.button("Load sequence"):
+                p = lf.ui.open_folder_dialog("A trained clip: its folder, its sequence folder or a snapshot",
+                                             latest or core.settings()["runs"])
+                if p:
+                    self._act(core.load_sequence, p, ok=lambda r: f"Playing {r['directory']} in the sequencer.")
+            if latest and row.button("Open folder"):
+                self._act(_open_path, latest)
+            if latest and row.button("Copy path"):
+                lf.ui.set_clipboard_text(latest)
+                self.msg = f"Copied: {latest}"
         self._message(ui)
 
     # ------------------------------------------------------------------ jobs
@@ -407,6 +437,8 @@ class SplatPipePanel(lf.ui.Panel):
             if i["detail"]:
                 if i["state"] == "failed":
                     ui.text_wrapped(i["detail"][-400:])
+                elif i["state"] == "done":
+                    ui.text_wrapped(i["detail"])              # e.g. the full "Saved to <folder>"
                 else:
                     d = i["detail"]
                     ui.text_disabled(d if len(d) <= 110 else "..." + d[-110:].split(" ", 1)[-1])
