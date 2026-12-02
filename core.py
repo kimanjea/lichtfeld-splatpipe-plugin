@@ -362,8 +362,9 @@ def _python_or_error():
 
 # ---------------------------------------------------------------- actions
 def train_4d(job_dir, name="", seconds=3.0, recipe_name="v8lean", stages="both", iters=0, scene="", watch_live=True,
-             moments_dir="", extra="", focus_boxes="", moment_iters=0):
-    """Moment-by-moment LichtFeld (headless) -> SplatPipe spacetime trainer, both shown live in External training."""
+             moments_dir="", extra="", focus_boxes="", moment_iters=0, runs_dir=""):
+    """Moment-by-moment LichtFeld (headless) -> SplatPipe spacetime trainer, both shown live in External training.
+    runs_dir: where the moments and the run go (default: the runs folder; a SplatPipe 4D job passes its own folder)."""
     _py, _err = _python_or_error()
     if _err:
         return _err
@@ -382,7 +383,7 @@ def train_4d(job_dir, name="", seconds=3.0, recipe_name="v8lean", stages="both",
             # a scene rebuilt by prepare_4d has its own camera solve: score4d's N3DV cam00 pose doesn't line up with
             # it (garbage ~14 dB), so no cam00 score; compare with compare_moments.py on the training views instead
             scene = ""
-    runs = Path(s["runs"])
+    runs = Path(runs_dir or s["runs"])
     moments = Path(moments_dir) if moments_dir else runs / f"{name}_moments"
     out = runs / name
     py, pipe = s["python"], Path(s["pipeline"])
@@ -418,6 +419,7 @@ def train_4d(job_dir, name="", seconds=3.0, recipe_name="v8lean", stages="both",
         auto_watch("4D moments (LichtFeld): " + moments.name if stage == "LichtFeld moments"
                    else "spacetime 4D: " + name)
     job.on_stage = follow
+    job.run_dir = str(out)
     JOBS.append(job.start())
     return {"success": True, "job": job.id, "moments": str(moments), "out": str(out), "stages": [n for n, _ in plan],
             "watch": "External training connects automatically when each stage starts" if watch_live else "off"}

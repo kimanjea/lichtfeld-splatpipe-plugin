@@ -26,6 +26,10 @@ Panel: SplatPipe (main panel tab). MCP: every action is a plugin capability, cal
   splatpipe.link_status    {dataset}             the live status the SplatPipe app shows
   splatpipe.snapshot_3d    {dataset}             save the training splat as it is now
   splatpipe.render_pan     {source, seconds?, label?}   pan video of a splat / SplatPipe job / 4D run, from this view
+
+  4D route (camera videos picked in the SplatPipe app; setup + training here, mirrored to <job>/lichtfeld):
+  splatpipe.train_4d_videos {videos, job_dir?, seconds?, start?, fps?, width?, sync?, recipe?, held_out?, walkaround?, base_steps?, train?}
+  splatpipe.stop_link      {job}                 stop the setup / training of that SplatPipe job
 """
 import lichtfeld as lf
 from lfs_plugins.capabilities import CapabilityRegistry, CapabilitySchema
@@ -135,6 +139,16 @@ def on_load():
     _cap("render_pan", lambda a: bridge.render_pan(a["source"], float(a.get("seconds", 8)), a.get("label", "")),
          "Pan video of a finished splat (.ply), SplatPipe job or 4D run, starting from the current view",
          {"source": S, "seconds": N, "label": S}, ["source"])
+    _cap("train_4d_videos", lambda a: bridge.train_4d_videos(
+            a["videos"], a.get("job_dir", ""), float(a.get("seconds", 3)), float(a.get("start", 0)),
+            float(a.get("fps", 30)), int(a.get("width", 1280)), a.get("sync", "auto"), a.get("recipe", "v8lean"),
+            a.get("held_out", ""), a.get("walkaround", ""), int(a.get("base_steps", 7000)), bool(a.get("train", True))),
+         "SplatPipe 4D route: a folder of 1-30 synced camera videos -> scene setup -> 4D training, inside a SplatPipe "
+         "job folder and mirrored live to the SplatPipe app",
+         {"videos": S, "job_dir": S, "seconds": N, "start": N, "fps": N, "width": N, "sync": S, "recipe": S,
+          "held_out": S, "walkaround": S, "base_steps": N, "train": B}, ["videos"])
+    _cap("stop_link", lambda a: bridge.stop_link(a["job"]),
+         "Stop the LichtFeld job working on a SplatPipe job folder (4D route)", {"job": S}, ["job"])
     bridge.write_beacon()
     lf.log.info("SplatPipe plugin loaded")
 
