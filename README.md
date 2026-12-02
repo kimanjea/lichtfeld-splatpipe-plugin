@@ -91,6 +91,39 @@ through it.
 
 ## Results
 
+### Preview: the next 4D recipe, on the fastest motion in each clip
+
+These three 1-second clips show the recipe SplatPipe is moving to: frame by frame in LichtFeld Studio, each moment
+starting from the previous one, 200 LichtFeld steps per moment, faded splats recycled to where the picture is wrong
+every 25 steps, and an optical-flow head start that moves the splats in your focus box before each moment trains. It
+is **in development and not in the panel yet**; the panel's **Train 4D** still uses the focus recipe below.
+
+Each clip is the second with the most motion in the footage. Left: the real camera. Right: the trained splat seen from
+that same camera (a training camera, not a new viewpoint). RTX 4060 Ti (8 GB), 200,000 splats.
+
+**Coffee martini** (17 cameras), 0.0 to 1.0 s, cam1: 31 moments in 1.6 minutes (3.0 s per moment).
+[Full-quality MP4](docs/showcase/n3dv_coffee_martini.mp4)
+
+![Coffee martini: real camera (left) and SplatPipe 4D (right)](docs/showcase/n3dv_coffee_martini.gif)
+
+**Flame steak** (20 cameras), 5.5 to 6.5 s, cam1: 38 moments in 2.3 minutes (3.5 s per moment), started from the
+still scene at 5.2 s. [Full-quality MP4](docs/showcase/n3dv_flame_steak.mp4)
+
+![Flame steak: real camera (left) and SplatPipe 4D (right)](docs/showcase/n3dv_flame_steak.gif)
+
+**Flame steak, cameras out of sync** (21 cameras, each started up to 1.5 s late, synced by **Set up scene** from the
+motion, see [Tested on unsynchronized cameras](#tested-on-unsynchronized-cameras)), 0.6 to 1.5 s, cam20: 38 moments
+in 2.4 minutes (3.9 s per moment), started from the still scene at 0.3 s.
+[Full-quality MP4](docs/showcase/n3dv_flame_steak_autosynced.mp4)
+
+![Flame steak, auto-synced cameras: real camera (left) and SplatPipe 4D (right)](docs/showcase/n3dv_flame_steak_autosynced.gif)
+
+What it costs today: every moment is saved as a full splat, about 50 MB, so one second of video is about 1.5 GB on
+disk and a 20-second clip about 30 GB. In our tests, fast moves (a swinging prop) still blur for a few frames.
+
+Footage: Neural 3D Video dataset, Meta Reality Labs Research (Li et al., CVPR 2022), CC BY-NC 4.0. See
+[Datasets and credits](#datasets-and-credits).
+
 A 3-second, 20-camera clip ([Neural 3D Video](https://github.com/facebookresearch/Neural_3D_Video) *flame steak*)
 trained with this plugin in LichtFeld Studio 0.5.5 on an RTX 4060 Ti (8 GB):
 
