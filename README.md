@@ -2,17 +2,47 @@
 
 Two routes, both shown live:
 
-- **3D, one video**: the SplatPipe app (ComfyUI) pulls sharp frames and solves the cameras; LichtFeld trains, edits
-  and renders. The SplatPipe app follows the training live, and the finished splat goes back to it.
-- **4D, 1 to 30 synced cameras**: moving Gaussian splats trained inside LichtFeld Studio.
+- **4D, 1 to 30 synced cameras**: moving Gaussian splats trained inside LichtFeld Studio, from a folder of camera
+  videos (here in the panel, or sent from the SplatPipe app's **4D in LichtFeld** route).
+- **3D, one video**: the SplatPipe app pulls sharp frames and solves the cameras; LichtFeld trains, edits and renders.
+  The SplatPipe app follows the training live, and the finished splat goes back to it.
+
+## Results
+
+A 3-second, 20-camera clip ([Neural 3D Video](https://github.com/facebookresearch/Neural_3D_Video) *flame steak*)
+trained with this plugin in LichtFeld Studio 0.5.5 on an RTX 4060 Ti (8 GB):
+
+![Flame steak, 3 seconds, trained with the plugin's v8 lean recipe and a focus box](docs/flame_steak_3s_focus_box.gif)
+
+The same clip, our earlier recipe (left: 80,000 steps, 68 minutes) next to the plugin's settings with a focus box
+(right: 7,000 steps, about 15 minutes in all). The focus box spends spare splats and steps on the cook and the torch:
+
+![Earlier recipe (left) and the plugin's settings with a focus box (right), same clip](docs/flame_steak_3s_old_vs_focus_box.gif)
+
+The settings that gave these results (the panel's defaults, plus a focus box):
+
+| Setting | Value |
+|---|---|
+| Recipe | **v8 lean** |
+| Stages | both (LichtFeld moments, then 4D) |
+| Steps per moment | 300 |
+| Base splats | 200,000 (**Trim base to ...** once) |
+| 4D steps | 7,000 |
+| Focus boxes | two: the cook, and the pan with the torch |
+| Time | moments 5.4 minutes, 4D 9.3 minutes |
+
+A 10-second, 18-camera clip (ENeRF-Outdoor *actor*) with 500 steps per moment, 500,000 base splats, 10,000 4D steps
+and focus boxes took about an hour on the same card (moments 28 minutes, 4D 37 minutes).
+
+Footage: Neural 3D Video dataset (Li et al., CVPR 2022, Meta), CC BY-NC 4.0.
 
 ## 3D: one video, solved in the SplatPipe app, trained here
 
 SplatPipe does only what needs SplatPipe: sharp frames and the camera solve. Everything after that happens in
 LichtFeld.
 
-1. In the SplatPipe app, run the workflow **SplatPipe LichtFeld 3D** on your video. It stops after the camera solve
-   and sends the scene here: LichtFeld starts if it isn't running, opens the scene and trains it.
+1. In the SplatPipe app, choose **New > 3D in LichtFeld** and add your video. It stops after the camera solve and
+   sends the scene here: LichtFeld starts if it isn't running, opens the scene and trains it.
 2. Or pick it here: **SplatPipe** tab > **3D: train a scene solved in the SplatPipe app** > **Solved scene** >
    **Train 3DGS** (starts now) or **Open in LichtFeld** (you press **Start Training** in the Training tab).
 3. Watch it in the viewport. The SplatPipe app's Home shows the same training live (the viewport picture, step,
@@ -35,7 +65,7 @@ and sends it back.
 ## 4D: what it does
 
 1. **Scene setup**: turns a folder of camera videos into a trainable scene.
-   - Syncs the cameras by timestamps, audio (GCC-PHAT) or motion.
+   - Syncs the cameras by timestamps, sound or motion (see [Camera sync](#camera-sync)).
    - Extracts the same moments from every camera.
    - Solves where the cameras are with COLMAP.
    - Trains a starting splat live in the LichtFeld window.
@@ -52,6 +82,41 @@ and sends it back.
 
 Every control has hover help. Every failure shows in the panel in plain words, and the full output is in the job's
 log.
+
+From the SplatPipe app: choose **New > 4D in LichtFeld** and pick the camera folder. The app sends it here
+(`splatpipe.train_4d_videos`): scene setup and training run in LichtFeld inside the app's job folder, and the app
+shows the progress and the viewport live, with **Stop**.
+
+## Camera sync
+
+Cameras that weren't started together (several phones) are lined up before any frames are taken. **Sync: auto**
+picks the best way the videos allow, in this order:
+
+| Way | When | How exact |
+|---|---|---|
+| **Timestamps** | every video has a start time: a capture app's `frame_timecodes.csv`, or a timecode track | exact, to the timestamps' precision |
+| **Sound** | every video has a soundtrack | to about a millisecond (GCC-PHAT on the first minute of sound) |
+| **Motion** | no shared timestamps or sound | to a frame or better when every camera sees a sharp event; steady movement can be off by a few frames |
+| **None** | the cameras were already in sync (genlocked rigs, datasets like N3DV) | no change |
+
+The sync report is the first line of the scene setup log: each camera's offset and how well it matched.
+
+What we tested, with cameras whose true offsets were known (one camera's video trimmed by set amounts):
+
+- **Sound:** offsets from 0.04 to 5 seconds came back exact (0.0 ms error).
+- **Motion**, on N3DV *coffee martini* (a steady pour, no sharp event): offsets of 0.5 and 3 seconds came back within
+  3 ms, but others were 100 to 250 ms out. So scene setup always warns when it falls back to motion. For motion sync,
+  clap or switch a light on in view of every camera at the start.
+
+What sync doesn't do:
+
+- **Within a frame:** frames are taken on each camera's own frame grid, so cameras that aren't genlocked can still be
+  up to half a frame apart (17 ms at 30 fps). The 4D trainer can learn a timing correction per camera: turn on
+  **Learn camera timing** in **2. Train** (MCP: `train_4d(extra="--time-offsets")`). It trains one camera per step,
+  so it is slower.
+- **Distance to the sound:** sound takes about 3 ms per metre, so cameras far from the sound lag a little.
+- **Rolling shutter** and clocks that drift during a long recording aren't corrected.
+- Calibrated imports (EasyMocap / ENeRF) are taken as already in sync.
 
 ## Requirements
 
@@ -169,7 +234,8 @@ All of these are inside the runs folder:
 | `<scene>_prepare.log`, `<run>_job.log` | full logs of each job |
 | `<run>/<run>_pan.mp4` | a pan video (**Render pan**) |
 
-3D jobs live in the SplatPipe app's results folder (`ComfyUI/output/splatpipe/<job>/`):
+Jobs sent from the SplatPipe app live in its results folder (`C:\SplatPipe\Results\<job>\` by default, or an
+earlier ComfyUI's `output\splatpipe\<job>\`). For a 3D job:
 
 | Path | What it is |
 |---|---|
@@ -180,7 +246,10 @@ All of these are inside the runs folder:
 | `lichtfeld/train/` | LichtFeld's own training output (checkpoints, `metrics.csv`) |
 | `lichtfeld/link.log` | the full log of the training job |
 
-The plugin finds this folder by itself (the SplatPipe nodes report it in `%LOCALAPPDATA%\SplatPipe\comfyui.json`);
+A 4D job keeps its scene in `<job>/scene/`, the trained clip in `<job>/<job>_<recipe>/`, and the live status in
+`<job>/lichtfeld/status.json` (with `preview.png`).
+
+The plugin finds this folder by itself (the SplatPipe app reports it in `%LOCALAPPDATA%\SplatPipe\comfyui.json`);
 set **Settings (tools) > SplatPipe results** only if it doesn't. In return the plugin writes
 `%LOCALAPPDATA%\SplatPipe\lichtfeld.json` (this LichtFeld's program and MCP address), so the SplatPipe app can start
 LichtFeld and reach it on any port.
@@ -236,6 +305,8 @@ rejected, not ignored.
 | `link_status` | `dataset` |
 | `snapshot_3d` | `dataset` |
 | `render_pan` | `source` (a `.ply`, a SplatPipe job, or a 4D run), `seconds?`, `label?` |
+| `train_4d_videos` | `videos`, `job_dir?`, `seconds?`, `start?`, `fps?`, `width?`, `sync?`, `recipe?`, `held_out?`, `walkaround?`, `base_steps?`, `train?` |
+| `stop_link` | `job` (a SplatPipe job folder) |
 
 The pipeline scripts read their tools from environment variables that the plugin sets for them:
 `SPLATPIPE_FFMPEG`, `SPLATPIPE_COLMAP`, `SPLATPIPE_LICHTFELD`, `SPLATPIPE_LFS_PYTHON` and `SPLATPIPE_MCP_URL` (this

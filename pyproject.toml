@@ -1,6 +1,6 @@
 [project]
 name = "splatpipe"
-version = "0.1.0"
+version = "0.2.0"
 description = "Spacetime 4D Gaussian splatting in LichtFeld Studio: from 1 to 30 synced cameras to a moving splat, every stage shown live, PLY-sequence playback and a compact web export. Every action is also an MCP capability."
 requires-python = ">=3.12,<3.13"
 authors = [{ name = "Azhar Amir Kimanje" }]

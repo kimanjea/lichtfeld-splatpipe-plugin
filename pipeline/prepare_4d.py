@@ -143,6 +143,28 @@ def motion_curve(video, seconds, fps=30):
     return (d - d.mean()) / (d.std() + 1e-6)
 
 
+def motion_lag(ref, cur, max_lag, fps=30):
+    """How much later camera `cur` started than `ref`, from their motion curves: for each candidate lag the Pearson
+    correlation over the overlap only (a plain full correlation favours lag 0, where the overlap is biggest), the best
+    lag refined below a frame by a parabola. Returns (seconds, correlation, how far the peak stands out: a z-score)."""
+    m, lags, scores = int(max_lag * fps), [], []
+    for k in range(-m, m + 1):                                   # cur[i] matches ref[i + k]
+        a0, a1 = max(0, -k), min(len(cur), len(ref) - k)
+        if a1 - a0 < 0.5 * min(len(ref), len(cur)):
+            continue
+        x, y = cur[a0:a1] - cur[a0:a1].mean(), ref[a0 + k:a1 + k] - ref[a0 + k:a1 + k].mean()
+        lags.append(k)
+        scores.append(float((x * y).sum() / (np.sqrt((x * x).sum() * (y * y).sum()) + 1e-9)))
+    s = np.array(scores)
+    i = int(np.argmax(s))
+    sub = 0.0
+    if 0 < i < len(s) - 1 and s[i - 1] - 2 * s[i] + s[i + 1] < 0:
+        sub = 0.5 * (s[i - 1] - s[i + 1]) / (s[i - 1] - 2 * s[i] + s[i + 1])
+    rest = np.delete(s, range(max(0, i - 3), min(len(s), i + 4)))
+    z = float((s[i] - rest.mean()) / (rest.std() + 1e-9)) if len(rest) > 2 else 0.0
+    return (lags[i] + sub) / fps, float(s[i]), z
+
+
 offsets, how, conf = [0.0] * len(cams), "none", [1.0] * len(cams)
 mode = a.sync
 if mode in ("auto", "timestamps") and all(c["start"] is not None for c in cams):
@@ -169,17 +191,22 @@ elif len(cams) > 1 and mode in ("auto", "audio") and all(c["audio"] for c in cam
 elif len(cams) > 1 and mode in ("auto", "motion", "audio"):
     span = min(60.0, min(c["length"] for c in cams))
     ref = motion_curve(cams[0]["video"], span)
-    rel = [0.0]
+    rel, corr = [0.0], [1.0]
     for c in cams[1:]:
-        cur = motion_curve(c["video"], span)
-        n = min(len(ref), len(cur))
-        cc = np.correlate(cur[:n], ref[:n], "full")
-        lag = (int(np.argmax(cc)) - (n - 1)) / 30.0
-        rel.append(lag)
-        conf[cams.index(c)] = float(cc.max() / (np.sort(cc)[-20:-1].mean() + 1e-9))
+        late, r, z = motion_lag(ref, motion_curve(c["video"], span), min(10.0, span / 3))
+        rel.append(-late)          # as for audio: a camera that started later skips less
+        corr.append(r)
+        conf[cams.index(c)] = z
     base = max(0.0, -min(rel))
     offsets = [base + r for r in rel]
-    how = "motion (frame-difference curves, 1/30 s steps)"
+    how = "motion (frame-difference curves, sub-frame)"
+    # Tested on genlocked N3DV cameras with known start delays: sharp, shared motion lines up to a few ms; steady
+    # movement (a pour) left some cameras 100-250 ms out, and the match scores didn't reliably show which. So always say so.
+    weak = [c["name"] for c, r, z in zip(cams[1:], corr[1:], conf[1:]) if r < 0.5 or z < 3]
+    say("WARNING: motion sync is approximate" + (f" (weakest: {', '.join(weak)})" if weak else "") + ". It is exact "
+        "only when every camera sees a sharp event (a clap, a light switched on, a ball dropped) in the first minute; "
+        "steady movement can be off by a few frames. Use timestamps or sound if you can, check the result, and train "
+        "with time offsets (extra: --time-offsets).")
 say("sync: " + how + " | " + ", ".join(f"{c['name']} +{o:.3f}s" + (f" (q {q:.1f})" if how.startswith(("audio", "motion")) else "")
                                      for c, o, q in zip(cams, offsets, conf)))
 avail = min(c["length"] - o for c, o in zip(cams, offsets)) - a.start

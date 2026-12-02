@@ -210,6 +210,7 @@ class SplatPipePanel(lf.ui.Panel):
         self.box_boost = 2.0
         self.focus_share = 0.5
         self.focus_from_start = True
+        self.time_offsets = False      # learn a timing correction per camera (cameras not genlocked)
         # scene setup (prepare_4d)
         self.videos = ""
         self.walk = ""
@@ -285,6 +286,8 @@ class SplatPipePanel(lf.ui.Panel):
                 f.append("--focus-coarse")
         else:
             f += ["--move-min", f"{self.move_min:g}", "--warm-life", f"{self.warm_life:g}"]
+        if self.time_offsets:
+            f.append("--time-offsets")
         return " ".join(f)
 
     # ------------------------------------------------------------------ 3D route
@@ -559,6 +562,10 @@ class SplatPipePanel(lf.ui.Panel):
             _, self.focus_from_start = ui.checkbox("Focus from step 1 (also the half-size first part)",
                                                    self.focus_from_start)
 
+        _, self.time_offsets = ui.checkbox("Learn camera timing", self.time_offsets)
+        _tip(ui, "For cameras that weren't started together (phones): the 4D training learns how far each camera's "
+                 "frames are off in time, up to half a frame, after scene setup lined them up. Trains one camera per "
+                 "step, so it is slower. Leave off for genlocked rigs and datasets.")
         ui.text_disabled(f"4D flags: {self._extra()}")
         if ui.button_styled("Train 4DGS", "primary", (-1, 0)):
             self._act(core.train_4d, self.job_dir, self.name, self.seconds, RECIPES[self.recipe], STAGES[self.stage],
