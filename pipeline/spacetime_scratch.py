@@ -136,6 +136,9 @@ ap.add_argument("--hard-cap", action="store_true",
 ap.add_argument("--save-every", type=int, default=0,
                 help="also save the clip every N steps (e.g. 10000) to <out>/snapshots/step_N/ (spacetime.pt + "
                      "sequence/frame_*.ply, playable like the final result); 0 = only the final result")
+ap.add_argument("--frames-every", type=int, default=1,
+                help="write only every Nth moment to sequence/ (a 10 s clip at 800k splats is ~58 GB of frames; "
+                     "spacetime.pt, which the web export reads, always holds the whole clip)")
 ap.add_argument("--ssim-half", action="store_true", help="compute the SSIM term on half-size pictures (cheaper)")
 ap.add_argument("--no-live", action="store_true", help="don't offer a live view to LichtFeld's External training tab")
 ap.add_argument("--label", default="", help="name shown in LichtFeld's External training list")
@@ -690,6 +693,9 @@ def write_clip(folder):
         for k in range(T):
             alive, means, opac = at_time(float(k), cut=1 / 255)
             n = int(alive.sum())
+            if k % max(1, a.frames_every):  # spacetime.pt holds the whole clip; frames are only for watching
+                counts.append(n)
+                continue
             rows = np.zeros((n, P), np.float32)
             rows[:, XYZ] = means.cpu().numpy()
             rows[:, [ix[f"rot_{i}"] for i in range(4)]] = params["quats"][alive].cpu().numpy()

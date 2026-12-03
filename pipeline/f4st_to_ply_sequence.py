@@ -61,16 +61,19 @@ def main():
     ap.add_argument("clip")
     ap.add_argument("out")
     ap.add_argument("--every", type=int, default=1, help="keep every Nth frame")
+    ap.add_argument("--first", type=int, default=0, help="first frame to write")
+    ap.add_argument("--last", type=int, default=-1, help="last frame to write (default: the clip's last)")
     a = ap.parse_args()
     head, c = read_f4st(a.clip)
     T = head["frames"]
+    T_end = T if a.last < 0 else min(T, a.last + 1)
     rest = sorted((p for p in head["props"] if p.startswith("f_rest_")), key=lambda p: int(p.rsplit("_", 1)[1]))
     names = ["x", "y", "z", "f_dc_0", "f_dc_1", "f_dc_2", *rest, "opacity",
              "scale_0", "scale_1", "scale_2", "rot_0", "rot_1", "rot_2", "rot_3"]
     out = Path(a.out)
     out.mkdir(parents=True, exist_ok=True)
     counts = []
-    for t in range(0, T, a.every):
+    for t in range(a.first, T_end, a.every):
         ids, pos, opac = frame_cols(c, t)
         cols = {k: c[k][ids] for k in names if k not in ("x", "y", "z", "opacity")}
         cols.update(pos, opacity=opac)
