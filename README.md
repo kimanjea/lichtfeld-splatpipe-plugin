@@ -118,8 +118,28 @@ in 2.4 minutes (3.9 s per moment), started from the still scene at 0.3 s.
 
 ![Flame steak, auto-synced cameras: real camera (left) and SplatPipe 4D (right)](docs/showcase/n3dv_flame_steak_autosynced.gif)
 
-What it costs today: every moment is saved as a full splat, about 50 MB, so one second of video is about 1.5 GB on
-disk and a 20-second clip about 30 GB. In our tests, fast moves (a swinging prop) still blur for a few frames.
+The clips above were trained with 200,000 splats per moment, which costs about 50 MB a moment (30 GB for a 20-second
+clip). In our tests, fast moves (a swinging prop) still blur for a few frames.
+
+**Recommended settings (`pipeline/lfs_4d.py` defaults):** 10,000 splats, 200 LichtFeld steps per moment, recycling
+every 25 steps (`lfs_moment_config_travel_re25.json`), plus `--gentle`, and `--flow-dir` when the clip has a focus box.
+The job's starting splat is cut to its 10,000 strongest splats first (each splat scored by how much it shows in every
+camera), and training keeps that budget. Training at a small budget looks much better than cutting a big result down
+afterwards: training spends the splats on what moves. Tested on the 10-second flame steak, RTX 4060 Ti:
+
+| Splats, steps per moment | Training (10 s clip) | Frames, SH1 copy | Animated SOG (.asog) | What you see |
+|---|---|---|---|---|
+| 200,000, 200 | 18.2 min | 5.5 GB | 455 MB | reference |
+| 100,000, 100 | 8.9 min | 2.6 GB | 226 MB | very close to the reference |
+| 30,000, 100 | 6.5 min | 0.77 GB | 68 MB | actor intact, background a little softer |
+| 20,000, 150 | 7.3 min | 0.51 GB | 45 MB | about the same as 30,000 |
+| **10,000, 200** | **7.5 min** | **0.28 GB** | **23 MB** | **actor and flame clear, background soft** |
+| 5,000, 50 | 4.3 min | 0.13 GB | 11 MB | the actor's face starts to smear |
+
+To make the small copies: `prune_frames.py <job> <run>/sequence <out> --drop 0 --sh-degree 1` (light frames, plays in
+LichtFeld's Sequencer), then `frames_to_trigsbin.py <frames> clip.trigsbin` and, with a LichtFeld build that has
+Animated SOG (the 4DGS branch), `LichtFeld-Studio convert clip.trigsbin clip.licht` and
+`LichtFeld-Studio convert clip.licht clip.asog --opacity-tolerance 0.05 --motion-tolerance 0.01`.
 
 Footage: Neural 3D Video dataset, Meta Reality Labs Research (Li et al., CVPR 2022), CC BY-NC 4.0. See
 [Datasets and credits](#datasets-and-credits).

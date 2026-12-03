@@ -593,7 +593,9 @@ def train_4d(job_dir, name="", seconds=0.0, recipe_name="v8lean", stages="both",
     if stages in ("both", "moments"):
         plan.append(("LichtFeld moments", [py, pipe / "lfs_4d.py", job_dir, moments, "--seconds", seconds,
                                            "--config", pipe / "lfs_moment_config_A.json", "--gentle",
-                                           *(["--iters", int(moment_iters)] if moment_iters else [])]))
+                                           # the panel's recipes keep the base's splat count and 500 steps unless
+                                           # told otherwise (lfs_4d.py's own defaults are the frame-by-frame recipe)
+                                           "--splats", 0, "--iters", int(moment_iters or 500)]))
     if stages in ("both", "spacetime"):
         plan.append(("spacetime training", [py, pipe / "spacetime_scratch.py", moments, out, "--iters", steps,
                                             "--init-warm", moments, *flags, "--label", f"SplatPipe spacetime 4D: {name}"]))

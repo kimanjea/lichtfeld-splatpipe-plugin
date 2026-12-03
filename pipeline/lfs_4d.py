@@ -5,7 +5,14 @@ moment's splat (LichtFeld --init), so detail carries over and the scene stays st
 base splat. Cameras, frames and the base come from an existing SplatPipe 4D job, so the result can be scored
 against that job's Brush moments on N3DV's held-out cam00.
 
-usage: python lfs_4d.py <splatpipe 4D job dir> <out run dir> [--seconds 1] [--iters 500] [--max-cap 0]
+Recommended (tested 2026-12-02 on N3DV flame steak, 10 s, RTX 4060 Ti): 10,000 splats, 200 steps per moment, the
+travel + recycle-every-25 settings (lfs_moment_config_travel_re25.json), --gentle, and --flow-dir when the clip has a
+focus box. These are the defaults below, except --gentle and --flow-dir, which you pass. A 10 s clip then trains in
+about 7.5 min and its light frames + Animated SOG (prune_frames.py --drop 0 --sh-degree 1, frames_to_trigsbin.py) come
+to about 0.28 GB and 23 MB. Sizes tried: 200k/200 steps 455 MB ASOG, 100k/100 226 MB, 30k/100 68 MB, 20k/150 45 MB,
+10k/100 22 MB, 5k/50 11 MB (5k is where the actor itself smears).
+
+usage: python lfs_4d.py <splatpipe 4D job dir> <out run dir> [--seconds 1] [--iters 200] [--splats 10000]
 output: <out>/sequence/frame_00000.ply ..., <out>/sequence/train.json, <out>/rig.json, <out>/_cam00, log
 """
 import argparse
@@ -28,10 +35,16 @@ ap = argparse.ArgumentParser()
 ap.add_argument("job")
 ap.add_argument("out")
 ap.add_argument("--seconds", type=float, default=1.0)
-ap.add_argument("--iters", type=int, default=500)
+ap.add_argument("--iters", type=int, default=200, help="LichtFeld steps per moment")
 ap.add_argument("--max-cap", type=int, default=0, help="splat budget per moment; 0 = the base splat's count")
+ap.add_argument("--splats", type=int, default=10000,
+                help="train with this many splats: the job's base splat is first cut to its strongest N (prune_frames.py, "
+                     "scored over every camera) and N is the budget. 0 = the base splat's own count. Ignored with "
+                     "--base or --max-cap")
+ap.add_argument("--base", default="", help="start from this splat instead of <job>/base/base.ply (e.g. a pruned copy)")
 ap.add_argument("--strategy", default="mrnf")
-ap.add_argument("--config", default="", help="LichtFeld settings file for every moment (e.g. lfs_moment_config.json)")
+ap.add_argument("--config", default=str(Path(__file__).parent / "lfs_moment_config_travel_re25.json"),
+                help="LichtFeld settings file for every moment ('' = LichtFeld's own defaults)")
 ap.add_argument("--gentle", action="store_true", help="also turn off LichtFeld's per-photo calibration correction")
 ap.add_argument("--still-from-base", action="store_true",
                 help="Brush-style chain: only the moving splats carry over; still splats restart from the base every "
@@ -76,9 +89,23 @@ model, images = Path(rig["model"]), Path(rig["images"])
 fixed = rig["cams"]
 steps = int(round(a.seconds * rig["fps"]))
 raw = read_images_raw(model)
-base = job / "base" / "base.ply"
+base = Path(a.base) if a.base else job / "base" / "base.ply"
 head = base.read_bytes()[:4096].split(b"end_header")[0].decode("ascii", "replace")
 n_base = int(head.split("element vertex ")[1].split()[0])
+if not a.base and not a.max_cap and a.splats and n_base > a.splats:
+    # the recommended small budget: start from the base's strongest a.splats splats
+    trimmed = out / "base" / f"base_{a.splats}.ply"
+    if not trimmed.exists():
+        tmp_in, tmp_out = out / "base" / "_trim_in", out / "base" / "_trim_out"
+        tmp_in.mkdir(parents=True, exist_ok=True)
+        shutil.copy(base, tmp_in / "frame_00000.ply")
+        subprocess.run([sys.executable, str(Path(__file__).parent / "prune_frames.py"), str(job), str(tmp_in),
+                        str(tmp_out), "--keep", str(a.splats)], check=True)
+        shutil.move(str(tmp_out / "frame_00000.ply"), str(trimmed))
+        shutil.rmtree(tmp_in, ignore_errors=True)
+        shutil.rmtree(tmp_out, ignore_errors=True)
+    print(f"[4d] starting splat cut from {n_base:,} to its strongest {a.splats:,} ({trimmed})", flush=True)
+    base, n_base = trimmed, a.splats
 ACTOR_BOX, BOX_LO, BOX_HI = "", None, None
 if a.actor_lr_box or a.freeze_outside:
     _b = json.loads(Path(a.focus_box or job / "focus_boxes.json").read_text())["boxes"][0]
