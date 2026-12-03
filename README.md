@@ -2,8 +2,9 @@
 
 A LichtFeld Studio plugin with two routes, both shown live:
 
-- **4D, 1 to 30 synced cameras**: moving Gaussian splats trained inside LichtFeld Studio, from a folder of camera
-  videos. Needs only this plugin.
+- **4D, 1 to 30 synced or unsynced cameras**: moving Gaussian splats trained inside LichtFeld Studio, from a folder
+  of camera videos. Cameras that started recording at different times are lined up for you (see
+  [Camera sync](#camera-sync)). Needs only this plugin.
 - **3D, one video**: the SplatPipe app pulls sharp frames and solves the cameras; LichtFeld trains, edits and renders.
   The SplatPipe app follows the training live, and the finished splat goes back to it. You can also train any COLMAP
   dataset (`images/` + `sparse/0/`) here without the app.
