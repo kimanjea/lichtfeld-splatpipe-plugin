@@ -3,7 +3,8 @@
 Panel: SplatPipe (main panel tab). MCP: every action is a plugin capability, called with
 `plugin_invoke {"capability": "splatpipe.<name>", "args": {...}}` (list them with `plugin_list`):
 
-  splatpipe.train_4d       {job_dir, name?, seconds?, recipe?: v8lean|focus|v8fast|v8|v7, stages?: both|moments|spacetime, iters?, scene?, watch?, moments?, extra?, focus_boxes?}
+  splatpipe.train_4d       {job_dir, name?, seconds?, recipe?: v8lean|focus|v8fast|v8|v7, stages?: both|moments|spacetime, iters?, scene?, watch?, moments?, extra?, focus_boxes?,
+                           moment_iters?, moment_splats?, motion?: recycle25|recycle50|off, use_flow?, fix_calibration?, drop_moments?}
   splatpipe.focus_guide    {job_dir, source?: auto|points|base|moment, moments?}   point cloud / splat to draw boxes on
   splatpipe.clear_guide    {}                    remove the guide (boxes stay)
   splatpipe.focus_scene    {path}   splatpipe.add_focus_box {size?, center?, job_dir?}
@@ -67,10 +68,14 @@ def on_load():
                                               a.get("scene", ""), bool(a.get("watch", True)),
                                               a.get("moments", ""), a.get("extra", ""), a.get("focus_boxes", ""),
                                               int(a.get("moment_iters", 0)), runs_dir="",
-                                              drop_moments=bool(a.get("drop_moments", False))),
+                                              drop_moments=bool(a.get("drop_moments", False)),
+                                              moment_splats=int(a["moment_splats"]) if "moment_splats" in a else None,
+                                              motion=a.get("motion") or None, use_flow=bool(a.get("use_flow", False)),
+                                              fix_calibration=bool(a.get("fix_calibration", True))),
          "Train a spacetime 4DGS: LichtFeld moments then the SplatPipe spacetime trainer, shown live",
          {"job_dir": S, "name": S, "seconds": N, "recipe": S, "stages": S, "iters": N, "scene": S, "watch": B,
-          "moments": S, "extra": S, "focus_boxes": S, "moment_iters": N, "drop_moments": B},
+          "moments": S, "extra": S, "focus_boxes": S, "moment_iters": N, "drop_moments": B,
+          "moment_splats": N, "motion": S, "use_flow": B, "fix_calibration": B},
          ["job_dir"])
     _cap("focus_scene", lambda a: core.focus_scene(a["path"]),
          "Show one moment of a clip (run/moments folder or .ply) to draw focus boxes on (replaces the scene)",

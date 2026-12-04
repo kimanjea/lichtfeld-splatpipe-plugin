@@ -10,8 +10,8 @@ video of the static scene (required for 1-5 cameras, recommended up to ~10).
              confidence are reported, and sync_check.jpg shows every camera at the same moment to check it.
              Residual sub-frame error: train with --time-offsets (the spacetime trainer learns it).
 2. extract   the same moments from every camera: --seconds at --fps from --start, --width wide (cam1..camN)
-3. align     COLMAP (GPU build) on the walkaround frames + every camera's first frame (no walkaround: a few moments
-             of every camera, so the still scene ties them together), PINHOLE, one lens per video. Stops if any
+3. align     COLMAP (GPU build) on the walkaround frames + every camera's first frame (no walkaround video: one is made
+             from the cameras' first pictures), PINHOLE, one lens per video. Stops if any
              camera isn't placed, naming it.
 4. base      the starting splat, trained in the open LichtFeld window (watchable) on the solve images
 5. writes    <out>/rig.json, rig_model/, images/camK/NNNNN.jpg, base/base.ply, _cam00/ (held-out camera if any):
@@ -56,6 +56,22 @@ ap.add_argument("--event-times", default="", help="--sync events: when one sharp
                 "in seconds from that video's start: 'cam01=2.40,cam02.mp4=3.15,...' (every camera)")
 ap.add_argument("--base-steps", type=int, default=7000)
 ap.add_argument("--walk-frames", type=int, default=100)
+ap.add_argument("--solve", default="auto", choices=["auto", "normal", "loose", "retry", "global"],
+                help="camera solve: auto = normal, then global if cameras are missed; normal = COLMAP's thresholds; loose = a weaker first pair (30 matches, 4 degrees) and "
+                     "cameras added with 15 matches; retry = normal, then loose only if cameras are missed; global = "
+                     "COLMAP's global mapper with guided matching on several moments of every camera (for few cameras "
+                     "that share little of the scene)")
+ap.add_argument("--solve-moments", type=int, default=0,
+                help="--solve global: pictures per camera, spread over up to 10 s of the video (0 = 12)")
+ap.add_argument("--max-drift", type=float, default=25.0,
+                help="global solve: stop if a camera's solved position wanders more than this %% of the camera spacing "
+                     "between its moments (the cameras do not move); 0 = never stop")
+ap.add_argument("--no-hdr-convert", action="store_true",
+                help="leave HDR (HLG / PQ) videos as they are; by default they are converted to normal colour")
+ap.add_argument("--max-features", type=int, default=0, help="SIFT features per picture; 0 = COLMAP's 8192")
+ap.add_argument("--guided-matching", action="store_true", help="match again using the geometry the first matching found")
+ap.add_argument("--no-auto-walk", action="store_true",
+                help="no walkaround video: use 3 moments of every camera, not a walkaround built from their first pictures")
 ap.add_argument("--no-base", action="store_true", help="stop after the camera solve")
 a = ap.parse_args()
 out = Path(a.out)
@@ -70,11 +86,27 @@ def say(s):
 def run(cmd, **kw):
     r = subprocess.run([str(c) for c in cmd], capture_output=True, text=True, encoding="utf-8", errors="replace", **kw)
     if r.returncode != 0:
-        raise SystemExit(f"[prep] failed: {' '.join(map(str, cmd))[:300]}\n{(r.stdout + r.stderr)[-2000:]}")
+        tail = (r.stdout + r.stderr)[-2000:]
+        # the panel shows the LAST "[prep]" line as the reason, so the reason goes last, after the command and its output
+        errs = [ln for ln in tail.splitlines() if ln[:1] in "EF" and "] " in ln]  # COLMAP's glog errors: 'E2026... sfm.cc:310] Failed ...'
+        why = (errs[-1].split("] ", 1)[1] if errs else next((ln.strip() for ln in reversed(tail.splitlines()) if ln.strip()), "no output"))
+        step = f"{Path(str(cmd[0])).stem} {cmd[1]}" if len(cmd) > 1 and not str(cmd[1]).startswith("-") else Path(str(cmd[0])).stem
+        hint = ""
+        if "Failed to create any sparse model" in why:
+            hint = (" - the cameras share too little of the scene for COLMAP to line them up (they need to see the same "
+                    "things; a walkaround video of the still scene can bridge them)")
+        raise SystemExit(f"[prep] command: {' '.join(map(str, cmd))[:300]}\n{tail}\n[prep] {step} failed: {why}{hint}")
     return r.stdout
 
 
 # ---------------------------------------------------------------- 0. cameras
+# HDR phone video (HLG / PQ) read as normal video looks washed out, and the same scene gets different colours in
+# different cameras: convert it to normal (BT.709) colour while taking the pictures
+HDR_TRANSFERS = ("arib-std-b67", "smpte2084")
+TONEMAP = ("zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,tonemap=tonemap=hable:desat=0,"
+           "zscale=t=bt709:m=bt709:r=tv,format=yuv420p")
+
+
 def describe(path):
     """video file + start time (unix seconds, when recorded) + length + rotation."""
     p = Path(path)
@@ -102,7 +134,7 @@ def describe(path):
             num, den = map(float, vs.get("r_frame_rate", "30/1").split("/"))
             start, how = hh * 3600 + mm * 60 + ss + ff / (num / den), "timecode track"
     return {"name": (folder or p).stem if folder else p.stem, "video": p, "start": start, "start_how": how,
-            "length": length, "audio": has_audio}
+            "length": length, "audio": has_audio, "hdr": vs.get("color_transfer") in HDR_TRANSFERS}
 
 
 src = Path(a.videos)
@@ -115,8 +147,8 @@ train = [e for e in entries if e not in held]
 if not 1 <= len(train) <= 30:
     raise SystemExit(f"[prep] {len(train)} training cameras in {src}; 1 to 30 are supported")
 if len(train) <= 5 and not a.walkaround:
-    say(f"WARNING: {len(train)} camera(s) and no walkaround: the camera solve may fail and the 3D shape will only be "
-        "right near the cameras. A walkaround video of the still scene is strongly recommended.")
+    say(f"note: {len(train)} camera(s) and no walkaround video: the cameras' own first pictures stand in for one. If the "
+        "camera solve fails, a walkaround video of the still scene can help; the 3D shape is only right near the cameras.")
 cams = [describe(e) for e in train + held]
 say(f"{len(train)} training camera(s){', 1 held out (' + held[0].name + ')' if held else ''}: "
     + ", ".join(c["name"] for c in cams[:len(train)]))
@@ -192,7 +224,7 @@ elif len(cams) > 1 and mode in ("auto", "audio") and all(c["audio"] for c in cam
     how = "audio (GCC-PHAT, first %.0f s)" % span
     if min(conf[1:]) < 3:
         say("WARNING: weak audio match for " + ", ".join(c["name"] for c, q in zip(cams, conf) if q < 3)
-            + "; check the sync report (try --sync motion)")
+            + "; check the sync report (try Sync: Motion under Scene settings in the panel, or --sync motion)")
 elif mode == "events":
     # the user's own sync: when one sharp event (a clap, a flash) happens in each video, read off a player
     given = {}
@@ -259,20 +291,29 @@ images = out / "images"
 names = [f"cam{i + 1}" for i in range(len(train))]
 
 
-def extract(video, dest, skip, n, every=None):
+hdr_fix = any(c["hdr"] for c in cams) and not a.no_hdr_convert
+if hdr_fix and " zscale " not in run([FF, "-hide_banner", "-filters"]):
+    say("WARNING: this ffmpeg cannot convert HDR video (no zscale filter): HDR pictures stay washed out")
+    hdr_fix = False
+if any(c["hdr"] for c in cams):
+    say("HDR video: " + ", ".join(c["name"] for c in cams if c["hdr"])
+        + (" converted to normal colour" if hdr_fix else " left as is"))
+
+
+def extract(video, dest, skip, n, every=None, hdr=False):
     dest.mkdir(parents=True, exist_ok=True)
-    vf = f"fps={a.fps},scale={a.width}:-2" if every is None else f"fps={every},scale={a.width}:-2"
+    vf = f"fps={a.fps if every is None else every},scale={a.width}:-2" + ("," + TONEMAP if hdr and hdr_fix else "")
     run([FF, "-hide_banner", "-loglevel", "error", "-y", "-ss", f"{skip:.4f}", "-i", video, "-frames:v", n,
          "-vf", vf, "-start_number", 0, "-q:v", 2, dest / "%05d.jpg"])
     return len(list(dest.glob("*.jpg")))
 
 
 for i, c in enumerate(cams[:len(train)]):
-    got = extract(c["video"], images / names[i], offsets[i] + a.start, steps)
+    got = extract(c["video"], images / names[i], offsets[i] + a.start, steps, hdr=c["hdr"])
     if got < steps:
         raise SystemExit(f"[prep] {c['name']}: only {got} of {steps} frames")
 if held:
-    extract(cams[-1]["video"], out / "_cam00", offsets[-1] + a.start, steps)
+    extract(cams[-1]["video"], out / "_cam00", offsets[-1] + a.start, steps, hdr=cams[-1]["hdr"])
 else:
     (out / "_cam00").mkdir(exist_ok=True)
 say(f"extracted {steps} moments x {len(train)} cameras at {a.fps:g} fps, {a.width} px ({time.time() - T0:.0f} s)")
@@ -322,48 +363,209 @@ except Exception as e:  # noqa: BLE001  (a missing check picture never stops sce
 
 # ---------------------------------------------------------------- 3. align
 solve = out / "rig_images"
-shutil.rmtree(solve, ignore_errors=True)
-picks = [0] if a.walkaround else sorted({0, steps // 2, steps - 1})
-for nm in names:
-    for k in picks:
-        (solve / nm).mkdir(parents=True, exist_ok=True)
-        shutil.copy(images / nm / f"{k:05d}.jpg", solve / nm / f"{k:05d}.jpg")
-if a.walkaround:
-    w = describe(a.walkaround)
-    every = max(0.2, a.walk_frames / max(1.0, w["length"]))
-    extract(w["video"], solve / "walk", 0, a.walk_frames, every=every)
-    shutil.copytree(solve / "walk", images / "walk", dirs_exist_ok=True)
 db = out / "rig.db"
-db.unlink(missing_ok=True)
 sparse = out / "rig_sparse"
-shutil.rmtree(sparse, ignore_errors=True)
-sparse.mkdir()
-n_imgs = sum(1 for _ in solve.rglob("*.jpg"))
-say(f"camera solve on {n_imgs} pictures (COLMAP, GPU SIFT)")
-run([COLMAP, "feature_extractor", "--database_path", db, "--image_path", solve, "--ImageReader.camera_model", "PINHOLE",
-     "--ImageReader.single_camera_per_folder", 1, "--FeatureExtraction.use_gpu", 1])
-run([COLMAP, "exhaustive_matcher", "--database_path", db, "--FeatureMatching.use_gpu", 1])
-run([COLMAP, "mapper", "--database_path", db, "--image_path", solve, "--output_path", sparse])
-models = sorted(sparse.iterdir(), key=lambda d: (d / "images.bin").stat().st_size if (d / "images.bin").exists() else 0)
-if not models:
-    raise SystemExit("[prep] COLMAP placed nothing")
 from colmap_bin import read_images  # noqa: E402
-best = models[-1]
-placed = {r["name"] for r in read_images(best / "images.bin")}
-missing = [nm for nm in names if f"{nm}/00000.jpg" not in placed]
-total = len(placed)
-say(f"camera solve: {total}/{n_imgs} pictures placed in the largest model ({len(models)} model(s))")
-if missing:
-    raise SystemExit(f"[prep] these cameras were NOT placed: {', '.join(missing)} — add a walkaround, or more overlap")
+LOOSE = ["--Mapper.init_min_num_inliers", 30, "--Mapper.init_min_tri_angle", 4, "--Mapper.abs_pose_min_num_inliers", 15]
+
+
+class SolveFailed(Exception):
+    """A camera solve that did not give every camera a position (the message says why, for the user)."""
+
+
+def build_pictures(mode):
+    """The pictures COLMAP solves from, in rig_images/: every camera's first picture, plus the walkaround's frames (or, with
+    none, a walkaround made from the cameras' first pictures), or - global solve - several moments of every camera."""
+    shutil.rmtree(solve, ignore_errors=True)
+    for d in images.glob("walk*"):                                    # a failed earlier attempt's walk frames
+        shutil.rmtree(d, ignore_errors=True)
+    glob = mode == "global"
+    auto_walk = not a.walkaround and not a.no_auto_walk and not glob
+    picks = [0] if (a.walkaround or auto_walk or glob) else sorted({0, steps // 2, steps - 1})
+    for nm in names:
+        for k in picks:
+            (solve / nm).mkdir(parents=True, exist_ok=True)
+            shutil.copy(images / nm / f"{k:05d}.jpg", solve / nm / f"{k:05d}.jpg")
+    if a.walkaround:
+        w = describe(a.walkaround)
+        every = max(0.2, a.walk_frames / max(1.0, w["length"]))
+        extract(w["video"], solve / "walk", 0, a.walk_frames, every=every, hdr=w["hdr"])
+        shutil.copytree(solve / "walk", images / "walk", dirs_exist_ok=True)
+    elif auto_walk:
+        # No walkaround video given: make one from the cameras themselves, the way the Neural 3D Video scenes were set up
+        # by hand - the first picture of every camera, each shown walk_frames / cameras times, as the "walk" frames.
+        # (One "walk" lens per picture size.)
+        from PIL import Image
+        firsts = [images / nm / "00000.jpg" for nm in names]
+        sizes = [Image.open(p).size for p in firsts]
+        for j in range(a.walk_frames):
+            i = j * len(firsts) // a.walk_frames
+            folder = "walk" if sizes[i] == sizes[0] else f"walk_{sizes[i][0]}x{sizes[i][1]}"
+            (solve / folder).mkdir(parents=True, exist_ok=True)
+            shutil.copy(firsts[i], solve / folder / f"{j:05d}.jpg")
+        for d in solve.glob("walk*"):
+            shutil.copytree(d, images / d.name, dirs_exist_ok=True)
+        say(f"no walkaround video: made one from the first picture of each of the {len(names)} cameras "
+            f"({a.walk_frames} walk frames)")
+    if glob:
+        # Several pictures of every camera at different moments (the cameras do not move, the hands do): each is an
+        # independent chance to match the other cameras' pictures, and a camera that stays put in all of them is a check.
+        n_solve = max(3, a.solve_moments or 12)
+        span = min(10.0, min(c["length"] - (o + a.start) for c, o in zip(cams[:len(train)], offsets)) - 0.5)
+        if span < 1.0:
+            raise SolveFailed("the videos are too short after the start time for a global camera solve (it needs 1 s+)")
+        for i, nm in enumerate(names):
+            for k in range(1, n_solve):
+                run([FF, "-hide_banner", "-loglevel", "error", "-y",
+                     "-ss", f"{offsets[i] + a.start + k * span / (n_solve - 1):.4f}", "-i", cams[i]["video"],
+                     "-frames:v", 1, "-vf", f"scale={a.width}:-2" + ("," + TONEMAP if cams[i]["hdr"] and hdr_fix else ""),
+                     "-q:v", 2, solve / nm / f"s{k:02d}.jpg"])
+        say(f"global solve: {n_solve} pictures of each camera, spread over {span:.0f} s")
+    return sum(1 for _ in solve.rglob("*.jpg"))
+
+
+def map_cameras(extra, mapper="mapper"):
+    """One COLMAP mapper run: (largest model, pictures placed in it, models, None), or (None, set(), [], why) when
+    COLMAP could not make any model."""
+    shutil.rmtree(sparse, ignore_errors=True)
+    sparse.mkdir()
+    try:
+        run([COLMAP, mapper, "--database_path", db, "--image_path", solve, "--output_path", sparse, *extra])
+    except SystemExit as e:
+        if "Failed to create any sparse model" not in str(e) and mapper == "mapper":
+            raise
+        return None, set(), [], str(e).splitlines()[-1].replace("[prep] ", "")
+    ms = sorted(sparse.iterdir(), key=lambda d: (d / "images.bin").stat().st_size if (d / "images.bin").exists() else 0)
+    if not ms:
+        return None, set(), [], "COLMAP placed nothing"
+    return ms[-1], {r["name"] for r in read_images(ms[-1] / "images.bin")}, ms, None
+
+
+def check_cameras_stay_put(model):
+    """Global solve: the cameras do not move, so a camera's solved position should be the same in every moment's picture.
+    Judged by each camera's TYPICAL picture (the median position), because the global solve sometimes places a stray
+    picture far off while the rest agree. Reports how many pictures agree (within 10% of the mean spacing between
+    cameras), and COLMAP's reprojection error. Stops only when the typical picture of a camera is off by more than
+    --max-drift (0 = never): then the layout really can't be trusted."""
+    import itertools
+    by = {}
+    for r in read_images(model / "images.bin"):
+        if r["name"].split("/")[0] in names:
+            by.setdefault(r["name"].split("/")[0], []).append(np.asarray(r["center"], float))
+    if len(by) < 2:
+        return
+    mid = {nm: np.median(v, axis=0) for nm, v in by.items()}
+    spacing = float(np.mean([np.linalg.norm(mid[x] - mid[y]) for x, y in itertools.combinations(by, 2)]))
+    dev = {nm: np.array([np.linalg.norm(p - mid[nm]) for p in v]) / spacing * 100 for nm, v in by.items()}
+    agree = {nm: int((d <= 10).sum()) for nm, d in dev.items()}
+    typical = {nm: float(np.median(d)) for nm, d in dev.items()}      # how far off the typical picture is
+    stray = {nm: len(d) - agree[nm] for nm, d in dev.items() if len(d) - agree[nm]}
+    err = ""
+    try:
+        o = subprocess.run([str(COLMAP), "model_analyzer", "--path", str(model)], capture_output=True, text=True)
+        err = next((ln.split(":")[-1].strip() for ln in (o.stderr + o.stdout).splitlines() if "Mean reprojection" in ln), "")
+    except OSError:
+        pass
+    worst = max(typical, key=typical.get)
+    say("camera solve check: " + ", ".join(f"{nm} {agree[nm]}/{len(dev[nm])} pictures agree" for nm in sorted(dev))
+        + (f"; reprojection error {err}" if err else "")
+        + (f". {sum(stray.values())} stray picture(s) ({', '.join(f'{k} {v}' for k, v in stray.items())}) were placed "
+           "elsewhere and are ignored: every camera uses its typical position" if stray else ""))
+    if a.max_drift and typical[worst] > a.max_drift:
+        raise SolveFailed(f"{worst}'s typical picture is {typical[worst]:.0f}% of the camera spacing away from where its "
+                          f"pictures are placed (allowed: {a.max_drift:g}%), so the camera layout can't be trusted")
+
+
+def use_typical_poses(model_dir):
+    """The cameras do not move: give every picture of a camera that camera's most typical solved pose (the picture whose
+    position is closest to the camera's median position), so the poses the rest of SplatPipe reads agree."""
+    import struct
+    path = Path(model_dir) / "images.bin"
+    buf = bytearray(path.read_bytes())
+    (n,) = struct.unpack_from("<Q", buf, 0)
+    off, entries = 8, []
+    for _ in range(n):
+        start, off = off, off + 64
+        end = buf.index(b"\x00", off)
+        name = buf[off:end].decode("utf-8", "replace")
+        (npts,) = struct.unpack_from("<Q", buf, end + 1)
+        off = end + 1 + 8 + 24 * npts
+        entries.append((start, name))
+    centre = {r["name"]: np.asarray(r["center"], float) for r in read_images(path)}
+    pose = {}
+    for nm in names:
+        mine = [(st, n_) for st, n_ in entries if n_.split("/")[0] == nm and n_ in centre]
+        if not mine:
+            continue
+        mid = np.median([centre[n_] for _, n_ in mine], axis=0)       # the median: stray pictures can't pull it
+        st = min(mine, key=lambda e: np.linalg.norm(centre[e[1]] - mid))[0]
+        pose[nm] = bytes(buf[st + 4:st + 60])
+    for st, n_ in entries:
+        if n_.split("/")[0] in pose:
+            buf[st + 4:st + 60] = pose[n_.split("/")[0]]
+    path.write_bytes(bytes(buf))
+
+
+def solve_cameras(mode):
+    """One complete camera solve (pictures, features, matching, mapper). Returns the model folder; raises SolveFailed."""
+    n_imgs = build_pictures(mode)
+    db.unlink(missing_ok=True)
+    guided = a.guided_matching or mode == "global"
+    say(f"camera solve on {n_imgs} pictures (COLMAP, GPU SIFT; {mode} solve, "
+        f"{a.max_features or 8192} features per picture{', guided matching' if guided else ''})")
+    run([COLMAP, "feature_extractor", "--database_path", db, "--image_path", solve, "--ImageReader.camera_model", "PINHOLE",
+         "--ImageReader.single_camera_per_folder", 1, "--FeatureExtraction.use_gpu", 1,
+         *(["--SiftExtraction.max_num_features", a.max_features] if a.max_features > 0 else [])])
+    run([COLMAP, "exhaustive_matcher", "--database_path", db, "--FeatureMatching.use_gpu", 1,
+         *(["--FeatureMatching.guided_matching", 1] if guided else [])])
+    tries = {"normal": [("normal", [])], "loose": [("loose", LOOSE)], "global": [("global", [])],
+             "retry": [("normal", []), ("loose", LOOSE)]}[mode]
+    for ti, (label, extra) in enumerate(tries):
+        found, placed, models, why = map_cameras(extra, "global_mapper" if mode == "global" else "mapper")
+        missing = [nm for nm in names if nm not in {n_.split("/")[0] for n_ in placed}]
+        if found is not None:
+            say(f"camera solve ({label}): {len(placed)}/{n_imgs} pictures placed in the largest model ({len(models)} model(s))")
+        if found is not None and not missing:
+            break
+        if ti + 1 < len(tries):
+            say(f"camera solve ({label}) " + ("made no model" if found is None else "left out " + ", ".join(missing))
+                + ": trying again with looser settings (positions can be less exact)")
+    if found is None:
+        raise SolveFailed(why)
+    if missing:
+        raise SolveFailed(f"these cameras were NOT placed: {', '.join(missing)}")
+    if mode == "global":
+        check_cameras_stay_put(found)
+    return found
+
+
+solve_modes = ["normal", "global"] if a.solve == "auto" else [a.solve]
+best, solved_by, failures = None, "", []
+for mode in solve_modes:
+    try:
+        best, solved_by = solve_cameras(mode), mode
+        break
+    except SolveFailed as e:
+        failures.append(f"{mode} solve: {e}")
+        if mode != solve_modes[-1]:
+            say(f"the {mode} camera solve did not work ({e}); trying the global solve: several moments of every camera, "
+                "guided matching, all cameras solved together")
+if best is None:
+    raise SystemExit("[prep] camera solve failed - " + "; ".join(failures) + ". The cameras share too little of the scene "
+                     "for COLMAP to line them up (they need to see the same things): a walkaround video of the still scene "
+                     "can bridge them, and Scene settings has more camera-solve options")
 rig_model = out / "rig_model"
 shutil.rmtree(rig_model, ignore_errors=True)
 shutil.copytree(best, rig_model)
+if solved_by == "global":
+    use_typical_poses(rig_model)
 
 rig = {"work": str(out), "images": str(images), "cams": names, "main_cams": names[:4], "steps": steps, "fps": a.fps,
        "seconds": seconds, "synced": how != "none", "sync": {"method": how, "offsets": dict(zip(
            [c["name"] for c in cams], [round(o, 4) for o in offsets]))},
        "sources": [str(c["video"]) for c in cams[:len(train)]], "held_out": str(cams[-1]["video"]) if held else "",
-       "walkaround": a.walkaround, "walk_frames": a.walk_frames if a.walkaround else 0, "model": str(rig_model),
+       "walkaround": a.walkaround, "auto_walkaround": (images / "walk").exists() and not a.walkaround,
+       "walk_frames": a.walk_frames if (images / "walk").exists() else 0, "solve": solved_by, "model": str(rig_model),
        "solve_images": str(solve), "fov": [None] * len(names)}
 (out / "rig.json").write_text(json.dumps(rig, indent=1))
 

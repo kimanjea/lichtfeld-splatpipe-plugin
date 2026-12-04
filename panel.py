@@ -24,7 +24,7 @@ TIPS = {
     "Show files": "Open the folder with the finished splat and the training log.",
     "4D: moving splat from camera videos": "A splat that moves: from 1 to 30 cameras filming the same moment.",
     "Camera videos": "A folder with one video per camera (cam01.mp4, cam02.mp4, ...) and nothing else.",
-    "Walkaround video": "Optional: one camera walked slowly around the still scene. Needed with 1 to 5 cameras.",
+    "Walkaround video": "Optional: one camera walked slowly around the still scene. Without one, SplatPipe makes one from the cameras' first pictures.",
     "Clip length (s)": "How many seconds to turn into a moving splat. 3 for a first try.",
     "Start at (s)": "Where in the videos the clip starts.",
     "Clap times": "Only if the sync check shows different poses: when one clap happens in each video, in seconds "
@@ -37,7 +37,125 @@ TIPS = {
     "Add box": "Add an orange box. Select 'Focus N' in the scene list and move, turn and size it around what moves.",
     "Save boxes": "Save the boxes you see. Training uses exactly these. While training runs, it switches to them "
                   "within a minute.",
-    "Train 4D": "Train the moving splat: the whole clip, concentrated in your boxes. Watch it in External training.",
+    "Train 4D": "Train the moving splat with the Recipe in Training settings (default Focus boxes: the whole clip, "
+                "concentrated in your boxes). Watch it in External training.",
+    # scene settings
+    "Scene settings": "How the videos are lined up and turned into pictures. The defaults suit most captures. "
+                      "Change one, then press Set up scene again.",
+    "Sync": "How the camera videos are lined up in time. Auto: the recording times in the video files if every video "
+            "has one, otherwise the sound. Audio: match the sound (a clap, speech or music every camera hears). "
+            "Motion: match the movement in the pictures; try it when the sync check shows different poses. "
+            "Timestamps: only the recording times in the files. Clap times: you type when one clap happens in each "
+            "video. None: the videos already start together.",
+    "Frames per second": "Moments taken from each second of video (30 = every frame of 30 fps footage). Lower is "
+                         "faster and lighter to train, but the motion is coarser. Clip length x this = the moments "
+                         "trained. Default 30.",
+    "Picture width (px)": "Width of the pictures taken from the videos. Wider is sharper but slower and uses more GPU "
+                          "memory. Default 1280.",
+    "Starting splat steps": "Steps spent training the still starting scene at the end of Set up scene. More gives a "
+                            "cleaner start and a slower setup. Default 7,000.",
+    "Camera solve": "How COLMAP finds where the cameras are. Automatic (recommended): the normal solve, and if it "
+                    "misses a camera, the global solve. Normal: COLMAP's usual one-camera-at-a-time solve; best with "
+                    "many cameras that see the same things. Loose: accepts a weaker first pair of pictures and adds "
+                    "cameras with fewer matches; positions can be less exact. Normal, then loose: retries Loose if "
+                    "cameras are missed. Global + guided: solves all cameras together from several moments of each, "
+                    "with guided matching; for few cameras that share little of the scene, where one-by-one solving "
+                    "misses a camera. It reports how steady the cameras stay between moments.",
+    "Solve moments": "Global solve: pictures of each camera, spread over up to 10 s of the video. 0 = automatic: 12. "
+                     "More give a steadier layout and a longer solve; with too few the camera layout can change "
+                     "from one run to the next.",
+    "Allowed camera drift (%)": "Global solve: the cameras do not move, so a camera's solved position should be the "
+                                "same in every moment's picture. Setup reports how many of each camera's pictures "
+                                "agree, ignores stray ones the solve placed elsewhere, and stops only if a camera's "
+                                "typical picture is off by more than this share of the distance between cameras: "
+                                "the layout can't then be trusted. Default 25. 0 = never stop.",
+    "Convert HDR videos": "HDR video (HLG or PQ, often recorded by phones) looks washed out when read as normal "
+                          "video, and the same scene then has different colours in different cameras. On: it is "
+                          "converted to normal colour while the pictures are taken (a little slower). Videos that "
+                          "are not HDR are left alone.",
+    "Features per picture": "How many SIFT features COLMAP looks for in each picture. 0 = COLMAP's own, 8,192. More "
+                            "can give more matches between cameras that share little of the scene, but the solve "
+                            "takes longer and uses more GPU memory.",
+    "Guided matching": "After the first matching, COLMAP matches again using the geometry it found, which can add "
+                       "matches between cameras that see the same thing from different sides. Slower. Off by "
+                       "default.",
+    "Walkaround frames": "How many pictures of the walkaround go into the camera solve. Default 100. With no "
+                         "walkaround video, the cameras' first pictures are repeated up to this many.",
+    "Walkaround from the cameras": "With no walkaround video: build one from the first picture of every camera, "
+                                   "as the Neural 3D Video scenes were set up. Unticked: use 3 moments (start, "
+                                   "middle, end) of every camera instead.",
+    # training settings
+    "Training settings": "How the clip is trained. Parts to run decides what is shown: the moments (LichtFeld trains one "
+                         "splat per frame, the recommended frame-by-frame recipe) and/or the 4D training that starts "
+                         "from them. The recommended values are already filled in; Reset to recommended puts them back.",
+    "Recipe": "The 4D training's recipe (Parts to run: Moments + training, or Training only). Focus boxes: SplatPipe's fast-motion recipe; spends the splats and steps inside your boxes and needs "
+              "them (2). Lean: about 1/8 of the steps with 4 cameras per step and coarse-to-fine; a quick first look. "
+              "Fast: 1/4 of the steps with 4 cameras per step. Full: every step, with a motion-only warm-up. "
+              "Website (v7): the website recipe. Lean, Fast, Full and Website ignore your boxes.\n"
+              "Steps for a clip up to 5 s (over 5 s): Focus 30,000 (60,000), Lean 3,750 (10,000), Fast 7,500 "
+              "(20,000), Full and Website 30,000 (80,000).",
+    "Parts to run": "Moments only (recommended): LichtFeld trains one splat per frame, frame by frame: the best-tested "
+                    "recipe, about 7.5 minutes for a 10 s clip (20 cameras, RTX 4060 Ti). Moments + training: then the 4D "
+                    "training starts from those moments (a different route: it was built for the starting splat's "
+                    "full size, about 200,000 splats, and 300-500 steps per moment, so raise those below when you "
+                    "use it). Training only: skip the moments and train from an earlier run's (give "
+                    "that run's name in Run name).",
+    "Splats per moment": "How many splats LichtFeld trains for every moment (frame). The starting splat is first cut "
+                         "to its strongest N, then trained at that size: fewer splats = smaller files and faster. "
+                         "Tested on a 10 s clip: 10,000 (recommended) keeps the subject and the action clear with a "
+                         "softer background; 30,000 and 20,000 look close to 200,000 with a soft background; 100,000 is "
+                         "very close to 200,000; 5,000 starts to smear the subject's face. 0 = the starting splat's own size (about 200,000, "
+                         "50 MB per moment).",
+    "Recycling": "Lets splats that stopped helping jump to where the picture still has errors, so splats can follow "
+                 "fast motion instead of smearing it. Every 25 steps (recommended): the setting the best results "
+                 "were made with (splat movement is also 10 times freer). Every 50 steps: the same with fewer "
+                 "recycles. Off: splats only nudge a little each moment, the old setting: a fast-moving subject "
+                 "smears or vanishes (in our swing test the subject was about 2.8 dB worse than with recycling "
+                 "every 50 steps).",
+    "Use optical flow": "Before each moment trains, the splats inside your focus box are moved by the motion measured "
+                        "between the two photos (optical flow, fitted to one 3D move across the cameras), so training "
+                        "starts close to where the subject is now. In our fast-swing test it helped late in the swing. Needs a saved focus "
+                        "box (2. Box what moves); without one it is skipped. The flow is measured once per scene "
+                        "(about 1 MB per camera per moment, in the scene's flow folder) and reused. Needs OpenCV, "
+                        "which the plugin installs.",
+    "Fix photo calibration": "On (recommended): LichtFeld's per-photo calibration and exposure corrections are "
+                             "switched off while the moments train, so every moment is judged against the photos "
+                             "as they are. Off: LichtFeld's own training behaviour.",
+    "Run name": "Names this run's folder. Empty = scene name + recipe. The same name reuses that run's trained "
+                "moments for the same clip, which skips the slow first part; a new name trains them again.",
+    "Training steps": "Steps of the 4D training. 0 = the recipe's own (see the line under Recipe). More steps give "
+                      "more detail and a longer run.",
+    "Steps per moment": "LichtFeld steps spent on each moment, starting from the previous moment's splat. 200 is "
+                        "recommended with 10,000 splats; 100 is faster but the background is a little softer; more "
+                        "steps sharpen everything a little and cost time in proportion. With a 4D training after "
+                        "the moments, 300 (Focus boxes) or 500 were its settings.",
+    "Splat budget": "4D training only: the most splats it may use. 0 = the recipe's own: 150,000 for clips up to 5 s, 600,000 "
+                    "for longer. More splats mean more detail, and more GPU memory and time.",
+    "Cameras per step": "How many cameras are drawn of the same moment in each training step. 0 = the recipe's own: "
+                        "4 for Focus, Lean and Fast, 1 for Full and Website. More cameras give steadier steps, so "
+                        "fewer are needed, but use more GPU memory.",
+    "Focus share": "Share of the full-size steps that draw only a box around what moves, so the effort goes where "
+                   "the motion is (0.5 = half). 0 = the recipe's own: 0.5 for Focus boxes, none for the others. "
+                   "With Focus boxes it draws your boxes; for the others it finds the moving area itself.",
+    "Motion weight": "Extra weight on the pixels that move in the video (hands, a flame): 4 means they count 5 "
+                     "times. 0 = the recipe's own (4). Higher counts moving pixels more against still ones.",
+    "Still cost": "A cost on moving, so still things stay still. 0 = the recipe's own (0.005). Higher keeps still "
+                  "things still; lower lets splats move more freely.",
+    "Snapshot every (steps)": "Also save the clip every N steps, to snapshots/step_N, playable like the final one "
+                              "(Play step in Jobs). 0 = the recipe's own: Focus boxes saves at 1/3 and 2/3 of the "
+                              "run, the others only the final clip. Each snapshot takes disk space: about 1.6 GB per "
+                              "2 s of clip.",
+    "Learn camera timing": "For cameras that are not hardware-synced: learns a small timing correction for each "
+                           "camera (up to half a moment), starting after 25% of the training. Try it when the sync "
+                           "check is slightly off. Off by default.",
+    "Delete moments when done": "Delete this run's moments folder once the clip is trained, to save disk (about "
+                                "100 MB per moment). Training the same clip again then has to train the moments "
+                                "again.",
+    "Extra trainer flags": "Any other flags of the 4D trainer, added after everything above, e.g. --coarse 0.6 or "
+                           "--focus-pad 64. For advanced use: an unknown flag stops the run as it starts.",
+    "Reset to recommended": "Put every training setting back: the moments to the recommended recipe (10,000 splats, "
+                            "200 steps, recycling every 25, flow and calibration on) and the 4D training to its "
+                            "recipe's own values.",
     "Stop": "Stop this job.",
     "Play result": "Play the finished moving splat in the sequencer.",
     "Play latest": "Play the newest trained clip in the sequencer.",
@@ -139,6 +257,22 @@ class SplatPipePanel(lf.ui.Panel):
         # 4D
         self.videos, self.walk, self.clap = "", "", ""
         self.prep_seconds, self.prep_start = 3.0, 0.0
+        # scene settings (the defaults suit most captures)
+        self.sync_idx, self.fps, self.width, self.base_steps = 0, 30.0, 1280, 7000
+        # camera solve (COLMAP): normal thresholds, its own 8192 features (0), plain matching, walkaround built if none
+        self.solve_idx, self.max_features, self.guided, self.walk_frames, self.auto_walk = 0, 0, False, 100, True
+        self.solve_moments, self.max_drift, self.hdr_convert = 0, 25.0, True
+        # training settings: 0 / unticked / empty = the chosen recipe's own value
+        self.recipe_idx, self.run_name = 0, ""
+        self.stage_idx = [k for k, _ in core.STAGE_CHOICES].index(core.DEFAULT_STAGES)
+        self.steps = 0
+        # the moments (frame by frame): the recommended recipe, shown as real numbers
+        self.moment_splats, self.moment_steps, self.motion_idx = core.MOMENT_SPLATS, core.MOMENT_STEPS, 0
+        self.use_flow, self.fix_calib = True, True
+        self.max_splats, self.cams_step, self.save_every = 0, 0, 0
+        self.focus_share, self.motion_w, self.still_cost = 0.0, 0.0, 0.0
+        self.learn_timing, self.drop_moments, self.extra_flags = False, False, ""
+        self._rig_secs = ("", 3.0, 0.0)          # (scene, seconds the scene was set up with, read at)
         self.scene = core.latest_scene()
         self.seqs, self._seqs_at = [], 0.0       # trained clips on disk, newest first (re-read every 5 s)
         self._open = {}                # section label -> open/closed (kept when the panel is rebuilt)
@@ -313,6 +447,70 @@ class SplatPipePanel(lf.ui.Panel):
                 lf.ui.request_redraw(1.0)
 
     # ------------------------------------------------------------------ 4D
+    def _trainer_extra(self):
+        return core.trainer_extra(self.max_splats, self.cams_step, self.focus_share, self.motion_w, self.still_cost,
+                                  self.save_every, self.learn_timing, self.extra_flags)
+
+    def _scene_seconds(self):
+        """The clip length the scene was set up with (training takes all of it); re-read every 5 s."""
+        scene, secs, at = self._rig_secs
+        if scene != self.scene or time.time() - at > 5:
+            secs = 3.0
+            try:
+                secs = float(core.json.loads((core.Path(self.scene) / "rig.json").read_text()).get("seconds") or 3.0)
+            except (OSError, ValueError, TypeError):
+                pass
+            self._rig_secs = (self.scene, secs, time.time())
+        return secs
+
+    def _draw_train_settings(self, ui):
+        _, self.stage_idx = ui.combo("Parts to run", self.stage_idx, [lbl for _, lbl in core.STAGE_CHOICES])
+        stage = core.STAGE_CHOICES[self.stage_idx][0]
+        makes_moments, trains = stage != "spacetime", stage != "moments"
+        _, self.run_name = ui.input_text_with_hint("Run name", "empty = scene name + recipe", self.run_name)
+        if makes_moments:
+            ui.text_disabled("Moments (LichtFeld, one splat per frame)")
+            _, self.moment_splats = ui.input_int("Splats per moment", self.moment_splats, 1000, 10000)
+            _, self.moment_steps = ui.input_int("Steps per moment", self.moment_steps, 50, 100)
+            _, self.motion_idx = ui.combo("Recycling", self.motion_idx, [lbl for _, lbl, _ in core.MOTION_MODES])
+            _, self.use_flow = ui.checkbox("Use optical flow", self.use_flow)
+            if self.use_flow and not self._boxes():
+                ui.text_disabled("No focus box saved yet: flow is skipped.")
+            _, self.fix_calib = ui.checkbox("Fix photo calibration", self.fix_calib)
+        if trains:
+            ui.text_disabled("4D training (starts from the moments)")
+            _, self.recipe_idx = ui.combo("Recipe", self.recipe_idx, [lbl for _, lbl in core.RECIPES])
+            key = core.RECIPES[self.recipe_idx][0]
+            try:
+                extra = self._trainer_extra()
+                steps, splats = core.recipe_summary(key, self._scene_seconds(), int(self.steps), extra)
+                ui.text_disabled(f"Trains {steps:,} steps" + (f", up to {splats:,} splats" if splats else "")
+                                 + (": needs your boxes (2)" if key == "focus" else ": ignores your boxes"))
+            except ValueError as e:                   # the extra flags box is not valid flags
+                ui.text_wrapped(f"Extra flags: {e}")
+            _, self.steps = ui.input_int("Training steps", self.steps, 1000, 10000)
+            _, self.max_splats = ui.input_int("Splat budget", self.max_splats, 10000, 50000)
+            _, self.cams_step = ui.input_int("Cameras per step", self.cams_step, 1, 2)
+            _, self.focus_share = ui.slider_float("Focus share", self.focus_share, 0.0, 1.0)
+            _, self.motion_w = ui.input_float("Motion weight", self.motion_w, 1.0, 2.0, "%.1f")
+            _, self.still_cost = ui.input_float("Still cost", self.still_cost, 0.001, 0.005, "%.4f")
+            _, self.save_every = ui.input_int("Snapshot every (steps)", self.save_every, 1000, 10000)
+            _, self.learn_timing = ui.checkbox("Learn camera timing", self.learn_timing)
+            _, self.drop_moments = ui.checkbox("Delete moments when done", self.drop_moments)
+            _, self.extra_flags = ui.input_text_with_hint("Extra trainer flags", "e.g. --coarse 0.6", self.extra_flags)
+        if ui.button("Reset to recommended"):
+            self.steps = self.max_splats = self.cams_step = self.save_every = 0
+            self.focus_share = self.motion_w = self.still_cost = 0.0
+            self.learn_timing = self.drop_moments = False
+            self.moment_splats, self.moment_steps, self.motion_idx = core.MOMENT_SPLATS, core.MOMENT_STEPS, 0
+            self.use_flow = self.fix_calib = True
+            self.stage_idx = [k for k, _ in core.STAGE_CHOICES].index(core.DEFAULT_STAGES)
+            self.run_name, self.extra_flags = "", ""
+        # no negatives: for the 4D training 0 already means "the recipe's own"; 0 splats = the starting splat's own size
+        for f in ("steps", "moment_steps", "moment_splats", "max_splats", "cams_step", "save_every"):
+            setattr(self, f, max(0, getattr(self, f)))
+        self.motion_w, self.still_cost = max(0.0, self.motion_w), max(0.0, self.still_cost)
+
     def _draw_4d(self, ui):
         if not self._header(ui, "4D: moving splat from camera videos", True):
             return
@@ -333,7 +531,28 @@ class SplatPipePanel(lf.ui.Panel):
         _, self.prep_seconds = ui.input_float("Clip length (s)", self.prep_seconds, 1.0, 5.0, "%.1f")
         _, self.prep_start = ui.input_float("Start at (s)", self.prep_start, 1.0, 10.0, "%.1f")
         has_check = bool(self.scene) and (core.Path(self.scene) / "sync_check.jpg").exists()
-        if has_check or self.clap:
+        if self._header(ui, "Scene settings", False):
+            _, self.sync_idx = ui.combo("Sync", self.sync_idx, [lbl for _, lbl in core.SYNC_MODES])
+            _, self.fps = ui.input_float("Frames per second", self.fps, 5.0, 10.0, "%.0f")
+            _, self.width = ui.input_int("Picture width (px)", self.width, 160, 320)
+            _, self.base_steps = ui.input_int("Starting splat steps", self.base_steps, 1000, 5000)
+            _, self.hdr_convert = ui.checkbox("Convert HDR videos", self.hdr_convert)
+            self.fps = min(120.0, max(1.0, self.fps))
+            self.width = min(3840, max(320, self.width))
+            self.base_steps = max(500, self.base_steps)
+            ui.text_disabled("Camera solve (COLMAP)")
+            _, self.solve_idx = ui.combo("Camera solve", self.solve_idx, [lbl for _, lbl in core.SOLVE_MODES])
+            _, self.solve_moments = ui.input_int("Solve moments", self.solve_moments, 2, 6)
+            _, self.max_drift = ui.input_float("Allowed camera drift (%)", self.max_drift, 5.0, 10.0, "%.0f")
+            _, self.max_features = ui.input_int("Features per picture", self.max_features, 2048, 8192)
+            _, self.guided = ui.checkbox("Guided matching", self.guided)
+            _, self.walk_frames = ui.input_int("Walkaround frames", self.walk_frames, 10, 50)
+            _, self.auto_walk = ui.checkbox("Walkaround from the cameras", self.auto_walk)
+            self.max_features = max(0, self.max_features)
+            self.solve_moments = max(0, self.solve_moments)
+            self.max_drift = max(0.0, self.max_drift)
+            self.walk_frames = max(1, self.walk_frames)
+        if has_check or self.clap or core.SYNC_MODES[self.sync_idx][0] == "events":
             _, self.clap = ui.input_text_with_hint("Clap times", "only if the sync check is off", self.clap)
         try:
             busy = lf.get_scene().node_count() > 0
@@ -342,9 +561,14 @@ class SplatPipePanel(lf.ui.Panel):
         if busy:
             ui.text_disabled("Set up scene needs an empty window: File > New Project first.")
         if ui.button_styled("Set up scene", "primary", (-1, 0)):
-            sync = "events" if self.clap.strip() else "auto"
-            r = self._act(core.prepare_4d, self.videos, "", self.walk, self.prep_seconds, 30.0, self.prep_start,
-                          1280, "", sync, 7000, "", self.clap.strip(),
+            sync = core.SYNC_MODES[self.sync_idx][0]
+            if sync == "auto" and self.clap.strip():
+                sync = "events"                      # clap times typed in: that is the sync
+            r = self._act(core.prepare_4d, self.videos, "", self.walk, self.prep_seconds, self.fps, self.prep_start,
+                          self.width, "", sync, self.base_steps, "", self.clap.strip(),
+                          core.SOLVE_MODES[self.solve_idx][0], int(self.max_features), self.guided,
+                          int(self.walk_frames), self.auto_walk, int(self.solve_moments), float(self.max_drift),
+                          self.hdr_convert,
                           ok="Setting up: watch the job below. The still scene trains in the viewport at the end.")
             if r.get("success"):
                 self.scene = r["out"]
@@ -389,15 +613,35 @@ class SplatPipePanel(lf.ui.Panel):
         # 3. train
         ui.separator()
         ui.label("3. Train")
+        if self._header(ui, "Training settings", False):
+            self._draw_train_settings(ui)
+        recipe_key = core.RECIPES[self.recipe_idx][0]
+        stage = core.STAGE_CHOICES[self.stage_idx][0]
         if ui.button_styled("Train 4D", "primary", (-1, 0)):
+            extra = None
             if not self.scene:
                 self.msg = "Error: set up a scene first (1. Scene)."
-            elif not saved:
-                self.msg = "Error: draw a box first (2. Box what moves)."
+            elif recipe_key == "focus" and stage != "moments" and not saved:
+                self.msg = ("Error: draw a box first (2. Box what moves), or pick another Recipe in "
+                            "Training settings.")
             else:
-                self._act(core.train_4d, self.scene, f"{core.Path(self.scene).name}_focus", 0, "focus",
-                          focus_boxes=str(core.Path(self.scene) / "focus_boxes.json"),
-                          ok="Training: watch the job below and the External training tab.")
+                try:
+                    extra = self._trainer_extra()
+                except ValueError as e:                  # e.g. an unclosed quote in the extra flags box
+                    self.msg = f"Error: Extra trainer flags: {e}"
+            if extra is not None:
+                name = self.run_name.strip() or (f"{core.Path(self.scene).name}_{recipe_key}" if stage != "moments"
+                                                 else f"{core.Path(self.scene).name}_frames")
+                flow = self.use_flow and stage != "spacetime" and bool(saved)    # flow moves the splats inside a box
+                note = " No focus box saved, so no optical flow." if self.use_flow and stage != "spacetime" \
+                    and not saved else ""
+                self._act(core.train_4d, self.scene, name, 0, recipe_key, stage, int(self.steps), extra=extra,
+                          focus_boxes=str(core.Path(self.scene) / "focus_boxes.json")
+                          if recipe_key == "focus" and stage != "moments" else "",
+                          moment_iters=int(self.moment_steps), moment_splats=int(self.moment_splats),
+                          motion=core.MOTION_MODES[self.motion_idx][0], use_flow=flow,
+                          fix_calibration=self.fix_calib, drop_moments=self.drop_moments,
+                          ok="Training: watch the job below and the External training tab." + note)
 
         # 4. watch: found on disk, so it is still here after Clear finished or a restart
         ui.separator()

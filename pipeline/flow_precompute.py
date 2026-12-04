@@ -31,4 +31,6 @@ t0 = time.time()
 for k in range(first, last + 1):
     f = np.stack([dis.calc(grey(c, k - 1), grey(c, k), None) for c in cams]).astype(np.float16)
     np.save(out / f"flow_{k:05d}.npy", f)
+    if (k - first) % 10 == 0 or k == last:
+        print(f"[flow] moment {k - first + 1}/{last - first + 1}", flush=True)
 print(f"[flow] {last - first + 1} moments x {len(cams)} cameras in {time.time() - t0:.1f} s -> {out}", flush=True)

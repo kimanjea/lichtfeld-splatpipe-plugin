@@ -313,7 +313,54 @@ def recipe(name, seconds, iters=0):
     return base, steps
 
 
-PROGRESS = [(re.compile(r"\[4d\] moment (\d+)/(\d+)"), "LichtFeld moments"),
+# the panel's choices (key for the code, label for the user)
+RECIPES = [("focus", "Focus boxes"), ("v8lean", "Lean"), ("v8fast", "Fast"), ("v8", "Full"), ("v7", "Website (v7)")]
+SYNC_MODES = [("auto", "Auto"), ("audio", "Audio"), ("motion", "Motion"), ("timestamps", "Timestamps"),
+              ("events", "Clap times"), ("none", "None")]
+SOLVE_MODES = [("auto", "Automatic"), ("normal", "Normal"), ("loose", "Loose"), ("retry", "Normal, then loose"),
+               ("global", "Global + guided")]
+STAGE_CHOICES = [("both", "Moments + training"), ("moments", "Moments only"), ("spacetime", "Training only")]
+DEFAULT_STAGES = "moments"          # what the panel's Train 4D runs unless the user picks otherwise
+# The recommended frame-by-frame recipe (tested 2026-12-02 on the 10 s flame steak, RTX 4060 Ti): 10,000 splats and 200
+# LichtFeld steps per moment, splats recycled every 25 steps, flow head start when the clip has a focus box.
+MOMENT_SPLATS, MOMENT_STEPS = 10_000, 200
+# recycling: key, label, LichtFeld settings file
+MOTION_MODES = [("recycle25", "Every 25 steps (recommended)", "lfs_moment_config_travel_re25.json"),
+                ("recycle50", "Every 50 steps", "lfs_moment_config_travel.json"),
+                ("off", "Off", "lfs_moment_config_A.json")]
+
+
+def trainer_extra(max_splats=0, cams_per_step=0, focus_share=0.0, motion_weight=0.0, still_cost=0.0, save_every=0,
+                  learn_timing=False, text=""):
+    """The spacetime trainer's flags for the panel's training settings, added after the recipe's own (the last one
+    wins). A value of 0 (or an unticked box) leaves the recipe's own value alone; `text` is any further flags."""
+    flags = []
+    for flag, v in (("--max-splats", max_splats), ("--cams-per-step", cams_per_step), ("--save-every", save_every)):
+        if int(v or 0) > 0:
+            flags += [flag, str(int(v))]
+    if float(focus_share or 0) > 0:
+        flags += ["--focus-share", f"{min(1.0, float(focus_share)):g}"]
+    for flag, v in (("--motion-weight", motion_weight), ("--vel-cost", still_cost)):
+        if float(v or 0) > 0:
+            flags += [flag, f"{float(v):g}"]
+    if learn_timing:
+        flags.append("--time-offsets")
+    return flags + shlex.split(str(text or ""))
+
+
+def recipe_summary(name, seconds, iters=0, extra=()):
+    """(steps, max splats) a run would use: the recipe's own, with the panel's overrides applied."""
+    flags, steps = recipe(name, seconds, iters)
+    flags = list(flags) + [str(x) for x in extra]
+    splats = None
+    for i, f in enumerate(flags[:-1]):
+        if f == "--max-splats":
+            splats = int(flags[i + 1])
+    return steps, splats
+
+
+PROGRESS = [(re.compile(r"\[flow\] moment (\d+)/(\d+)"), "optical flow"),
+            (re.compile(r"\[4d\] moment (\d+)/(\d+)"), "LichtFeld moments"),
             (re.compile(r"\[sts\] step (\d+)/(\d+)"), "spacetime training"),
             (re.compile(r"\[base\] step (\d+)/(\d+)"), "starting splat"),
             (re.compile(r"\[frames\] (\d+) pairs"), "frames"),
@@ -528,9 +575,49 @@ BASE_SPLATS = 200_000                    # the focus recipe's starting splat: ev
 FOCUS_MOMENT_STEPS = 300                 # the focus recipe's LichtFeld steps per moment (the 4D stage does the rest)
 
 
+_FLOW_PYTHONS = set()
+
+
+def flow_python():
+    """A Python that can import OpenCV, for the optical-flow step: SPLATPIPE_FLOW_PYTHON, else the plugin's own Python
+    (the plugin installs opencv-python-headless with its other dependencies), else <runs>/_tools/flowenv (a developer's
+    own environment). None when there is none."""
+    s = settings()
+    runs_tools = Path(s["runs"]) / "_tools" / "flowenv"
+    for c in (os.environ.get("SPLATPIPE_FLOW_PYTHON", ""), s.get("python") or "",
+              str(runs_tools / "Scripts" / "python.exe"), str(runs_tools / "bin" / "python")):
+        if not c or not Path(c).exists():
+            continue
+        if c not in _FLOW_PYTHONS:
+            try:
+                if subprocess.run([c, "-c", "import cv2"], capture_output=True, timeout=120).returncode == 0:
+                    _FLOW_PYTHONS.add(c)
+            except (OSError, subprocess.SubprocessError):
+                pass
+        if c in _FLOW_PYTHONS:
+            return c
+    return None
+
+
+def _flow_ready(flow_dir, cams, last):
+    """True when flow_dir already holds the flow of these cameras for moments 1..last (flow_precompute writes in order)."""
+    try:
+        return (json.loads((Path(flow_dir) / "cams.json").read_text()) == list(cams)
+                and (Path(flow_dir) / f"flow_{last:05d}.npy").exists())
+    except (OSError, ValueError):
+        return False
+
+
 def train_4d(job_dir, name="", seconds=0.0, recipe_name="v8lean", stages="both", iters=0, scene="", watch_live=True,
-             moments_dir="", extra="", focus_boxes="", moment_iters=0, runs_dir="", drop_moments=False):
+             moments_dir="", extra="", focus_boxes="", moment_iters=0, runs_dir="", drop_moments=False,
+             moment_splats=None, motion=None, use_flow=False, fix_calibration=True):
     """Moment-by-moment LichtFeld (headless) -> SplatPipe spacetime trainer, both shown live in External training.
+    The moments (frame by frame): moment_splats = splats per moment (the starting splat is first cut to its strongest N;
+    0 = its own size), moment_iters = LichtFeld steps per moment, motion = recycling (a MOTION_MODES key), use_flow =
+    optical-flow head start inside the focus box (needs saved focus boxes and OpenCV), fix_calibration = LichtFeld's
+    per-photo calibration and exposure correction off. Left out, these are the recommended recipe (10,000 splats, 200
+    steps, recycling every 25 steps) when only the moments are made, and the settings the 4D training was built for
+    (the starting splat's own size, the recipe's steps, recycling off) when a 4D training follows.
     drop_moments: delete the moments folder (~100 MB per moment) once the clip is trained, to fit long clips on a
     drive (a re-train then trains the moments again).
     runs_dir: where the moments and the run go (default: the runs folder; a SplatPipe 4D job passes its own folder)."""
@@ -542,8 +629,16 @@ def train_4d(job_dir, name="", seconds=0.0, recipe_name="v8lean", stages="both",
     if not (job_dir / "rig.json").exists():
         return {"success": False, "error": f"{job_dir} has no rig.json (a SplatPipe multi-camera scene job)"}
     rig = json.loads((job_dir / "rig.json").read_text())
-    if recipe_name == "focus" and not moment_iters:
-        moment_iters = FOCUS_MOMENT_STEPS
+    moments_only = stages == "moments"
+    mode = next((m for m in MOTION_MODES if m[0] == (motion or ("recycle25" if moments_only else "off"))), None)
+    if mode is None:
+        return {"success": False, "error": f"motion must be one of {[m[0] for m in MOTION_MODES]}, got {motion!r}"}
+    if moment_splats is None:
+        moment_splats = MOMENT_SPLATS if moments_only else 0
+    if int(moment_splats) < 0:
+        return {"success": False, "error": "moment_splats can't be negative (0 = the starting splat's own size)"}
+    if not moment_iters:
+        moment_iters = MOMENT_STEPS if moments_only else (FOCUS_MOMENT_STEPS if recipe_name == "focus" else 500)
     if not seconds or float(seconds) <= 0:                     # the whole clip the scene was set up with
         seconds = float(rig.get("seconds") or 3.0)
     name = name or f"{job_dir.name}_{recipe_name}"
@@ -567,7 +662,7 @@ def train_4d(job_dir, name="", seconds=0.0, recipe_name="v8lean", stages="both",
     if extra and not extra[0].startswith("--"):
         return {"success": False, "error": f"extra must be trainer flags (--name value ...), got {extra[0]!r}"}
     flags = flags + extra
-    if recipe_name == "focus" and not focus_boxes:
+    if recipe_name == "focus" and not focus_boxes and stages != "moments":
         return {"success": False, "error": "the focus recipe trains inside your focus boxes and there are none: "
                                            "Focus box > Show guide > Add box > fit it > Save boxes, or pick the "
                                            "v8 lean recipe"}
@@ -584,29 +679,52 @@ def train_4d(job_dir, name="", seconds=0.0, recipe_name="v8lean", stages="both",
         have = json.loads((moments / "rig.json").read_text()).get("steps") if (moments / "sequence" / "train.json").exists() else None
     except (OSError, ValueError):
         have = None
-    retrim = recipe_name == "focus" and _trim_needed(job_dir, focus_boxes)
+    # the focus recipe's 200,000-splat trim around the boxes is for the 4D training that follows the moments
+    retrim = recipe_name == "focus" and not moments_only and _trim_needed(job_dir, focus_boxes)
+    if stages == "spacetime" and not (moments / "sequence" / "train.json").exists():
+        return {"success": False, "error": f"no trained moments to train from in {moments.name}: choose 'Moments + "
+                                           "training', or give the name of an earlier run that has them"}
     if stages == "both" and have == want and not retrim:
         stages = "spacetime"                     # these moments are already trained for this clip: reuse them
+    flow_args = []
+    if use_flow and stages in ("both", "moments"):
+        boxes = Path(focus_boxes) if focus_boxes else job_dir / "focus_boxes.json"
+        if not boxes.exists():
+            return {"success": False, "error": "optical flow moves the splats inside your focus box: draw and save a box "
+                                               "first (2. Box what moves), or train without flow"}
+        flow_py = flow_python()
+        if not flow_py:
+            return {"success": False, "error": "optical flow needs OpenCV, which this Python doesn't have: update the "
+                                               "plugin from the store (it installs OpenCV), or train without flow"}
+        flow_dir = job_dir / "flow"
+        if want >= 2:
+            if not _flow_ready(flow_dir, sorted(rig["cams"]), want - 1):
+                plan.append(("optical flow", [flow_py, pipe / "flow_precompute.py", job_dir, flow_dir, 1, want - 1]))
+            flow_args = ["--flow-dir", flow_dir, "--focus-box", boxes]
     if retrim and stages in ("both", "moments"):
         plan.append(("trim starting splat", [py, "-I", pipe / "trim_base.py", job_dir, "--keep", BASE_SPLATS,
                                              "--boxes", focus_boxes]))
     if stages in ("both", "moments"):
         plan.append(("LichtFeld moments", [py, pipe / "lfs_4d.py", job_dir, moments, "--seconds", seconds,
-                                           "--config", pipe / "lfs_moment_config_A.json", "--gentle",
-                                           *(["--iters", int(moment_iters)] if moment_iters else [])]))
+                                           "--config", pipe / mode[2], "--iters", int(moment_iters),
+                                           "--splats", int(moment_splats),
+                                           *(["--gentle"] if fix_calibration else []), *flow_args]))
     if stages in ("both", "spacetime"):
         plan.append(("spacetime training", [py, pipe / "spacetime_scratch.py", moments, out, "--iters", steps,
                                             "--init-warm", moments, *flags, "--label", f"SplatPipe spacetime 4D: {name}"]))
         if scene and (pipe / "score4d.py").exists():   # the N3DV scorer is a dev tool, not shipped with the plugin
             plan.append(("score (cam00)", [py, pipe / "score4d.py", out]))
-    job = Job(f"4DGS {name} ({recipe_name}, {float(seconds):g} s)", plan, runs / f"{name}_job.log",
+    job = Job(f"4DGS {name} ({'frame by frame' if moments_only else recipe_name}, {float(seconds):g} s)", plan,
+              runs / f"{name}_job.log",
               env={"SCENE": scene} if scene else None)
 
     def follow(j, stage):
         if not watch_live:
             return
-        auto_watch("4D moments (LichtFeld): " + moments.name if stage == "LichtFeld moments"
-                   else "spacetime 4D: " + name)
+        if stage == "LichtFeld moments":
+            auto_watch("4D moments (LichtFeld): " + moments.name)
+        elif stage == "spacetime training":
+            auto_watch("spacetime 4D: " + name)
     job.on_stage = follow
     job.run_dir = str(out)
     # where the finished clip is (one PLY per frame): shown on the finished job, in its MCP info and in the log
@@ -1195,9 +1313,16 @@ def open_dataset(path, output=""):
 
 
 def prepare_4d(videos, out="", walkaround="", seconds=3.0, fps=30.0, start=0.0, width=1280, held_out="", sync="auto",
-               base_steps=7000, then_recipe="", event_times=""):
+               base_steps=7000, then_recipe="", event_times="", solve="auto", max_features=0, guided=False,
+               walk_frames=100, auto_walk=True, solve_moments=0, max_drift=25.0, hdr_convert=True):
     """Scene setup from 1-30 camera videos: sync, extract, camera solve, starting splat (trained in the LichtFeld
-    window, watchable). then_recipe (v8 / v7): start train_4d on the result when it succeeds."""
+    window, watchable). then_recipe (v8 / v7): start train_4d on the result when it succeeds.
+    Camera solve: solve = auto (normal, then global if cameras are missed) | normal | loose | retry (normal, then loose)
+    | global (global mapper + guided matching on solve_moments pictures per camera, 0 = 12; stops if a camera wanders
+    more than max_drift % of the camera spacing between moments, 0 = never); hdr_convert = HDR videos to normal colour;
+    max_features = SIFT features
+    per picture (0 = COLMAP's 8192); guided = guided matching; walk_frames = pictures of the walkaround in the solve;
+    auto_walk = no walkaround video: build one from the cameras' first pictures (off: 3 moments of every camera)."""
     _py, _err = _python_or_error()
     if _err:
         return _err
@@ -1226,6 +1351,19 @@ def prepare_4d(videos, out="", walkaround="", seconds=3.0, fps=30.0, start=0.0, 
             args += ["--walkaround", walkaround]
         if held_out:
             args += ["--held-out", held_out]
+        if solve not in ("auto", "normal", "loose", "retry", "global"):
+            return {"success": False, "error": f"solve must be auto, normal, loose, retry or global, not {solve!r}"}
+        args += ["--solve", solve, "--walk-frames", max(1, int(walk_frames)), "--max-drift", max(0.0, float(max_drift))]
+        if int(solve_moments or 0) > 0:
+            args += ["--solve-moments", int(solve_moments)]
+        if not hdr_convert:
+            args.append("--no-hdr-convert")
+        if int(max_features or 0) > 0:
+            args += ["--max-features", int(max_features)]
+        if guided:
+            args.append("--guided-matching")
+        if not auto_walk:
+            args.append("--no-auto-walk")
     job = Job(f"prepare 4D {videos.name} ({float(seconds):g} s)",
               [("scene setup", [s["python"], Path(s["pipeline"]) / script, *args])],
               Path(s["runs"]) / f"{out.name}_prepare.log")

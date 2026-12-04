@@ -89,14 +89,39 @@ LichtFeld's MCP server must be on (it is by default): the status bar at the bott
 **MCP Off**, click it and choose **Turn on**. SplatPipe trains the still scene and the moments in this window
 through it.
 
+## Recommended settings
+
+The panel's **Train 4D** opens on the best-tested recipe, frame by frame: **Parts to run: Moments only**, 10,000
+splats, 200 steps per moment, splats recycled every 25 steps, optical flow on (when you saved a focus box) and photo
+calibration fixed. Every one of these is a control under **Training settings** with hover help, and **Reset to
+recommended** puts them back. The starting splat is first cut to its 10,000 strongest splats (each scored by how much it
+shows in every camera), then trained at that size: training small looks much better than cutting a big result down
+afterwards, because training spends the splats on what moves. Tested on the 10-second flame steak, RTX 4060 Ti:
+
+| Splats, steps per moment | Training (10 s clip) | What you see |
+|---|---|---|
+| 200,000, 200 | 18.2 min | reference |
+| 100,000, 100 | 8.9 min | very close to the reference |
+| 30,000, 100 | 6.5 min | subject intact, background a little softer |
+| 20,000, 150 | 7.3 min | about the same as 30,000 |
+| **10,000, 200** | **7.5 min** | **subject and flame clear, background soft** |
+| 5,000, 50 | 4.3 min | the subject's face starts to smear |
+
+Recycling every 25 steps lets splats that stopped helping jump to where the subject now is: with it off, a fast-moving
+subject smears or vanishes. Optical flow is measured once per scene (about 1 MB per camera per moment) and needs
+OpenCV, which the plugin installs with its other dependencies. **Parts to run: Moments + training** adds the 4D trainer
+on top (it was built for about 200,000 splats and 300-500 steps per moment, so raise those two settings when you use
+it).
+
 ## Results
 
 ### Preview: the next 4D recipe, on the fastest motion in each clip
 
-These three 1-second clips show the recipe SplatPipe is moving to: frame by frame in LichtFeld Studio, each moment
-starting from the previous one, 200 LichtFeld steps per moment, faded splats recycled to where the picture is wrong
-every 25 steps, and an optical-flow head start that moves the splats in your focus box before each moment trains. It
-is **in development and not in the panel yet**; the panel's **Train 4D** still uses the focus recipe below.
+These three 1-second clips show the frame-by-frame recipe, now the panel's default (**Train 4D**, Parts to run:
+Moments only): in LichtFeld Studio, each moment starting from the previous one, 200 LichtFeld steps per moment, faded
+splats recycled to where the picture is wrong every 25 steps, and an optical-flow head start that moves the splats in
+your focus box before each moment trains. See [Recommended settings](#recommended-settings) for the splat count (these
+clips used 200,000) and every setting, all with hover help in the panel.
 
 Each clip is the second with the most motion in the footage. Left: the real camera. Right: the trained splat seen from
 that same camera (a training camera, not a new viewpoint). RTX 4060 Ti (8 GB), 200,000 splats.
@@ -189,15 +214,18 @@ and save again.
 
 | Do | You'll see |
 |---|---|
-| Press **Train 4D** | `Training: watch the job below and the External training tab.` Under **Jobs**: `4DGS <scene>_focus (focus, 3 s) [running]` |
-| Open the **External training** tab | First the moments: each moment of the clip trains in turn in this window (about 5 minutes for 3 seconds). The job's bar says `LichtFeld moments`. |
-| Wait | The bar switches to `spacetime training`, and External training shows the moving splat flipping through the clip. The first time, gsplat builds its CUDA kernels first (a few minutes at 0%). |
-| Wait for `[done]` | Under the job: `Saved to <runs>\<scene>_focus\sequence`, the folder with one PLY per frame |
+| Press **Train 4D** | `Training: watch the job below and the External training tab.` Under **Jobs**: `4DGS <scene>_frames (frame by frame, 3 s) [running]` |
+| Open the **External training** tab | Each moment of the clip trains in turn in this window (about 1.5 s per moment with 4 cameras). The job's bar first says `optical flow` (once per scene, when you saved a box), then `LichtFeld moments`. |
+| Wait for `[done]` | Under the job: `Saved to <runs>\<scene>_frames_moments\sequence`, the folder with one PLY per frame |
 
-**Train 4D** trains the whole clip with SplatPipe's **focus** recipe: the still scene comes from the LichtFeld
-moments, and the 4D trainer spends its splats and 30,000 steps on your boxes. It stays light, at most 150,000 splats.
-It also shrinks the still scene to 200,000 splats the first time, and reuses the moments when you train the same
-scene again. It saves the clip at steps 10,000 and 20,000 along the way (about 1.6 GB each for 2 seconds).
+**Train 4D** opens on the recommended recipe, **Parts to run: Moments only** (see
+[Recommended settings](#recommended-settings)): LichtFeld trains one 10,000-splat moment after another, 200 steps
+each, with splats recycled every 25 steps and an optical-flow head start inside your box. Every setting is under
+**Training settings** with hover help. **Parts to run: Moments + training** adds SplatPipe's 4D trainer afterwards
+(the **focus** recipe spends its splats and 30,000 steps on your boxes, at most 150,000 splats; it was built for
+200,000-splat moments, so raise **Splats per moment** to 200,000 and **Steps per moment** to 300 for it). The first
+time, gsplat builds its CUDA kernels (a few minutes at 0%). The 4D training saves the clip at steps 10,000 and 20,000
+along the way (about 1.6 GB each for 2 seconds).
 
 ### While it trains: fix a weak area
 
@@ -390,7 +418,7 @@ rejected, not ignored.
 | Capability | Arguments |
 |---|---|
 | `prepare_4d` | `videos`, `out?`, `walkaround?`, `seconds?`, `fps?`, `start?`, `width?`, `held_out?`, `sync?` (auto, timestamps, audio, motion, events, none), `event_times?`, `base_steps?`, `then_recipe?` |
-| `train_4d` | `job_dir`, `name?`, `seconds?`, `recipe?` (v8lean (default), focus (needs `focus_boxes`), v8fast, v8, v7), `stages?` (both, moments, spacetime), `iters?`, `moment_iters?`, `moments?`, `scene?`, `extra?`, `focus_boxes?`, `watch?` |
+| `train_4d` | `job_dir`, `name?`, `seconds?`, `recipe?` (v8lean (default), focus (needs `focus_boxes`), v8fast, v8, v7), `stages?` (both, moments, spacetime), `iters?`, `moment_iters?`, `moment_splats?`, `motion?` (recycle25, recycle50, off), `use_flow?`, `fix_calibration?`, `moments?`, `scene?`, `extra?`, `focus_boxes?`, `watch?` |
 | `focus_guide` | `job_dir`, `source?` (auto, points, base, moment), `moments?` |
 | `clear_guide` | none |
 | `focus_scene` | `path` (a run or moments folder, or a `.ply`): show one moment to draw boxes on |

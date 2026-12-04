@@ -14,6 +14,7 @@ dependencies = [
     "numpy>=1.26",
     "pillow>=10.0",
     "scipy>=1.11",
+    "opencv-python-headless>=4.8",      # optical flow for the frame-by-frame recipe (flow_precompute.py)
 ]
 
 # PyPI's torch wheel for Windows is CPU-only: take torch from PyTorch's CUDA 13.0 index instead (LichtFeld installs
